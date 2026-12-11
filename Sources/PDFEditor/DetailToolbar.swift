@@ -87,7 +87,7 @@ struct DetailToolbar: View {
 
     private var viewControls: some View {
         HStack(spacing: 6) {
-            iconButton("rectangle.expand.vertical", help: "창 너비에 맞추기") { model.fitToWindow() }
+            iconButton("rectangle.expand.vertical", help: "창 너비에 맞추기 (기본)", isOn: model.isFitToWindow) { model.fitToWindow() }
             iconButton("rotate.left", help: "현재 페이지를 왼쪽으로 90° 회전") { model.rotateCurrentPage(left: true) }
             iconButton("rotate.right", help: "현재 페이지를 오른쪽으로 90° 회전") { model.rotateCurrentPage() }
         }

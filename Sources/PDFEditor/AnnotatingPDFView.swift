@@ -35,6 +35,8 @@ final class AnnotatingPDFView: PDFView {
     var onRelocateAnnotation: ((PDFAnnotation, PDFPage, CGRect, PDFPage, CGRect) -> Void)?
     /// 주석을 더블클릭했을 때 (텍스트: 내용/스타일, 손글씨: 색/굵기 수정)
     var onEditAnnotation: ((PDFAnnotation, PDFPage) -> Void)?
+    /// 선택된 주석이 없을 때 Delete 키를 누르면: 현재 선택된 페이지 삭제 요청
+    var onDeletePage: (() -> Void)?
     var onDeleteAnnotation: ((PDFAnnotation, PDFPage) -> Void)?
 
     private enum Drag {
@@ -195,9 +197,12 @@ final class AnnotatingPDFView: PDFView {
 
     override func keyDown(with event: NSEvent) {
         // Delete(51) / Forward Delete(117)
-        if event.keyCode == 51 || event.keyCode == 117,
-           let annotation = selectedAnnotation, let page = selectedPage {
-            onDeleteAnnotation?(annotation, page)
+        if event.keyCode == 51 || event.keyCode == 117 {
+            if let annotation = selectedAnnotation, let page = selectedPage {
+                onDeleteAnnotation?(annotation, page)
+            } else {
+                onDeletePage?()
+            }
             return
         }
         // Esc: 선택 해제

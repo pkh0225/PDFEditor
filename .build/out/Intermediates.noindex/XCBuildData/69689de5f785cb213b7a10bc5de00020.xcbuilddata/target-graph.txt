@@ -1,4 +1,0 @@
-Target dependency graph (2 targets)
-Target 'AllExcludingTests' in project 'Aggregate'
-➜ Explicit dependency on target 'PDFEditor-product' in project 'PDFEditor'
-Target 'PDFEditor-product' in project 'PDFEditor' (no dependencies)

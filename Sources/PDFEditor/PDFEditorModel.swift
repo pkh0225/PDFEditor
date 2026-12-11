@@ -77,6 +77,8 @@ final class PDFEditorModel {
     private(set) var inkWidth = AnnotationFactory.defaultInkWidth
     /// PDFView의 현재 배율 (1.0 = 100%)
     private(set) var scaleFactor: CGFloat = 1
+    /// 창 너비에 맞춰 자동으로 채우는 보기 중인가 (기본값)
+    private(set) var isFitToWindow = true
 
     private(set) var undoStack: [EditRecord] = []
     private(set) var redoStack: [EditRecord] = []
@@ -132,6 +134,8 @@ final class PDFEditorModel {
         scaleChangeTask = Task { [weak self] in
             for await _ in NotificationCenter.default.notifications(named: .PDFViewScaleChanged, object: pdfView) {
                 self?.scaleFactor = pdfView.scaleFactor
+                // 핀치 등으로 배율을 직접 바꾸면 PDFView가 자동 맞춤을 끈다.
+                self?.isFitToWindow = pdfView.autoScales
             }
         }
     }
@@ -195,7 +199,14 @@ final class PDFEditorModel {
         setTool(.select)
         pdfView.deselectAnnotation()
         pdfView.document = doc
-        scaleFactor = pdfView.scaleFactor
+        // 문서를 열 때는 항상 화면을 꽉 채우는 맞춤 보기로 시작한다.
+        fitToWindow()
+        // 뷰가 막 화면에 올라온 경우 크기가 확정된 뒤 한 번 더 맞춘다.
+        Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(120))
+            // 그 사이 사용자가 직접 배율을 바꿨다면 건드리지 않는다.
+            if self?.isFitToWindow == true { self?.fitToWindow() }
+        }
         if let first = entries.first {
             selectedID = first.id
             navigate(to: first)
@@ -266,13 +277,33 @@ final class PDFEditorModel {
         move(entries[from], to: destination > from ? destination - 1 : destination)
     }
 
+    /// 페이지를 삭제한다. 삭제 전에 확인창을 띄운다.
     func delete(_ entry: PageEntry) {
         guard entries.count > 1 else {
             showError("마지막 한 페이지는 삭제할 수 없습니다.")
             return
         }
         guard let index = entries.firstIndex(where: { $0 === entry }) else { return }
+        guard confirmDelete(pageNumber: index + 1) else { return }
         perform(.remove(entries: [entry], at: index))
+    }
+
+    /// 현재 선택된 페이지 삭제 (Delete 키)
+    func deleteSelectedPage() {
+        guard let id = selectedID, let entry = entries.first(where: { $0.id == id }) else { return }
+        delete(entry)
+    }
+
+    private func confirmDelete(pageNumber: Int) -> Bool {
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "\(pageNumber)번 페이지를 삭제하시겠습니까?"
+        alert.informativeText = "삭제한 뒤에도 ⌘Z로 되돌릴 수 있습니다."
+        let delete = alert.addButton(withTitle: "삭제")
+        delete.hasDestructiveAction = true
+        let cancel = alert.addButton(withTitle: "취소")
+        cancel.keyEquivalent = "\u{1b}"  // Esc
+        return alert.runModal() == .alertFirstButtonReturn
     }
 
     /// 파일 탐색기를 열어 이미지/PDF를 고르고, 기준 페이지의 위/아래에 페이지로 추가한다.
@@ -296,10 +327,23 @@ final class PDFEditorModel {
         var failed: [String] = []
         for url in panel.urls {
             if url.pathExtension.lowercased() == "pdf" {
-                if let pages = Self.pages(fromPDF: url) {
-                    newEntries += pages.map(PageEntry.init)
-                } else {
+                guard let source = Self.loadPDF(at: url) else {
                     failed.append(url.lastPathComponent)
+                    continue
+                }
+                // 여러 장짜리 PDF만 미리 보기로 보여주고 넣을 페이지를 고르게 한다. (기본: 전체 선택)
+                var indices = Array(0..<source.pageCount)
+                if source.pageCount > 1 {
+                    guard let picked = PDFPagePicker.run(document: source, fileName: url.lastPathComponent) else {
+                        return  // 취소: 아무것도 추가하지 않는다.
+                    }
+                    indices = picked
+                }
+                let pages = indices.compactMap { source.page(at: $0)?.copy() as? PDFPage }
+                if pages.isEmpty {
+                    failed.append(url.lastPathComponent)
+                } else {
+                    newEntries += pages.map(PageEntry.init)
                 }
             } else if let page = ImagePageFactory.makePage(from: url, width: max(width, 100)) {
                 newEntries.append(PageEntry(page: page))
@@ -314,12 +358,27 @@ final class PDFEditorModel {
         perform(.insert(entries: newEntries, at: below ? index + 1 : index))
     }
 
-    /// PDF 파일의 모든 페이지를 복사해 돌려준다. 열 수 없거나 암호가 걸려 있으면 nil.
-    private static func pages(fromPDF url: URL) -> [PDFPage]? {
+    /// 기준 페이지의 위/아래에 빈 페이지를 추가한다. 크기는 기준 페이지가 화면에 보이는 크기와 같다.
+    func addBlankPage(relativeTo entry: PageEntry, below: Bool) {
+        guard let index = entries.firstIndex(where: { $0 === entry }) else { return }
+
+        var size = entry.page.bounds(for: .cropBox).size
+        if entry.page.rotation % 180 != 0 {
+            size = CGSize(width: size.height, height: size.width)
+        }
+        guard size.width > 0, size.height > 0,
+              let page = ImagePageFactory.makeBlankPage(size: size) else {
+            showError("빈 페이지를 만들 수 없습니다.")
+            return
+        }
+        perform(.insert(entries: [PageEntry(page: page)], at: below ? index + 1 : index))
+    }
+
+    /// PDF 파일을 읽어 문서로 돌려준다. 열 수 없거나 암호가 걸려 있으면 nil.
+    private static func loadPDF(at url: URL) -> PDFDocument? {
         guard let data = try? Data(contentsOf: url), let doc = PDFDocument(data: data) else { return nil }
         if doc.isLocked && !doc.unlock(withPassword: "") { return nil }
-        let pages = (0..<doc.pageCount).compactMap { doc.page(at: $0)?.copy() as? PDFPage }
-        return pages.isEmpty ? nil : pages
+        return doc.pageCount > 0 ? doc : nil
     }
 
     private func perform(_ edit: PageEdit) {
@@ -448,13 +507,18 @@ final class PDFEditorModel {
 
     private func setScale(_ scale: CGFloat) {
         pdfView.autoScales = false
+        isFitToWindow = false
         pdfView.scaleFactor = min(max(scale, pdfView.minScaleFactor), pdfView.maxScaleFactor)
         scaleFactor = pdfView.scaleFactor
     }
 
     /// 창 너비에 맞춰 자동으로 배율을 조절한다.
     func fitToWindow() {
+        // 현재 창 크기에 맞는 배율을 즉시 적용한 뒤, 창 크기가 바뀌어도 계속 맞추도록 자동 맞춤을 켠다.
+        let fit = pdfView.scaleFactorForSizeToFit
+        if fit > 0 { pdfView.scaleFactor = fit }
         pdfView.autoScales = true
+        isFitToWindow = true
         scaleFactor = pdfView.scaleFactor
     }
 
@@ -533,6 +597,9 @@ final class PDFEditorModel {
             } else {
                 self.editInkStyle(of: annotation, on: page)
             }
+        }
+        pdfView.onDeletePage = { [weak self] in
+            self?.deleteSelectedPage()
         }
         pdfView.onDeleteAnnotation = { [weak self] annotation, page in
             guard let self, let entry = self.entry(for: page) else { return }
