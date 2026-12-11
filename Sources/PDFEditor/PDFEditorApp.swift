@@ -1,0 +1,62 @@
+import AppKit
+import SwiftUI
+
+
+struct PDFEditorApp: App {
+    @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
+    private let model = PDFEditorModel.shared
+
+    var body: some Scene {
+        Window("PDF 편집기", id: "main") {
+            ContentView(model: model)
+        }
+        .defaultSize(width: 1100, height: 760)
+        .commands {
+            CommandGroup(replacing: .newItem) {
+                Button("새 PDF 만들기") { model.newBlankDocument() }
+                    .keyboardShortcut("n")
+                Button("열기…") { model.presentOpenPanel() }
+                    .keyboardShortcut("o")
+            }
+            CommandGroup(replacing: .saveItem) {
+                Button("저장") { model.save() }
+                    .keyboardShortcut("s")
+                    .disabled(!model.canSave)
+                Button("새 이름으로 저장…") { model.saveAs() }
+                    .keyboardShortcut("s", modifiers: [.command, .shift])
+                    .disabled(model.document == nil)
+            }
+            CommandGroup(replacing: .undoRedo) {
+                Button("실행 취소") { model.undo() }
+                    .keyboardShortcut("z")
+                    .disabled(!model.canUndo)
+                Button("다시 실행") { model.redo() }
+                    .keyboardShortcut("z", modifiers: [.command, .shift])
+                    .disabled(!model.canRedo)
+            }
+        }
+    }
+}
+
+@MainActor
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        NSApp.setActivationPolicy(.regular)
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    // Finder에서 PDF를 더블클릭/드롭해 열 때
+    func application(_ application: NSApplication, open urls: [URL]) {
+        if let url = urls.first(where: { $0.pathExtension.lowercased() == "pdf" }) {
+            PDFEditorModel.shared.open(url: url)
+        }
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+        true
+    }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        PDFEditorModel.shared.confirmDiscardIfNeeded() ? .terminateNow : .terminateCancel
+    }
+}
