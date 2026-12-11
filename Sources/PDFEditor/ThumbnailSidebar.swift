@@ -20,6 +20,8 @@ struct ThumbnailSidebar: View {
                 .onMove { model.move(fromOffsets: $0, toOffset: $1) }
             }
             .listStyle(.sidebar)
+            // 썸네일 목록에서 Delete 키: 선택된 페이지 삭제 (확인창 표시)
+            .onDeleteCommand { model.deleteSelectedPage() }
             .onChange(of: model.selectedID) { _, newValue in
                 if let newValue {
                     proxy.scrollTo(newValue)
@@ -39,6 +41,19 @@ struct ThumbnailSidebar: View {
             model.addFiles(relativeTo: entry, below: true)
         } label: {
             Label("아래에 이미지/PDF 추가…", systemImage: "arrow.down.doc")
+        }
+
+        Divider()
+
+        Button {
+            model.addBlankPage(relativeTo: entry, below: false)
+        } label: {
+            Label("위에 빈 페이지 추가", systemImage: "doc.badge.plus")
+        }
+        Button {
+            model.addBlankPage(relativeTo: entry, below: true)
+        } label: {
+            Label("아래에 빈 페이지 추가", systemImage: "doc.badge.plus")
         }
 
         Divider()

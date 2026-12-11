@@ -1,0 +1,8 @@
+# SwiftPM / 빌드 산출물
+.build/
+build/
+.swiftpm/
+.scratch/
+
+# macOS
+.DS_Store
