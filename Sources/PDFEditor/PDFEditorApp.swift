@@ -26,6 +26,11 @@ struct PDFEditorApp: App {
                     .keyboardShortcut("s", modifiers: [.command, .shift])
                     .disabled(model.document == nil)
             }
+            CommandGroup(replacing: .printItem) {
+                Button("인쇄…") { model.printDocument() }
+                    .keyboardShortcut("p")
+                    .disabled(model.document == nil)
+            }
             CommandGroup(replacing: .undoRedo) {
                 Button("실행 취소") { model.undo() }
                     .keyboardShortcut("z")

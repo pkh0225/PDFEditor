@@ -1,0 +1,61 @@
+{
+  "" : {
+    "const-values" : "/Users/pkh0225/Dev/github/PDFEditor/.build/out/Intermediates.noindex/PDFEditor.build/Release/PDFEditor-p.build/Objects-normal/arm64/PDFEditor-primary.swiftconstvalues",
+    "dependencies" : "/Users/pkh0225/Dev/github/PDFEditor/.build/out/Intermediates.noindex/PDFEditor.build/Release/PDFEditor-p.build/Objects-normal/arm64/PDFEditor-primary.d",
+    "diagnostics" : "/Users/pkh0225/Dev/github/PDFEditor/.build/out/Intermediates.noindex/PDFEditor.build/Release/PDFEditor-p.build/Objects-normal/arm64/PDFEditor-primary.dia",
+    "emit-module-dependencies" : "/Users/pkh0225/Dev/github/PDFEditor/.build/out/Intermediates.noindex/PDFEditor.build/Release/PDFEditor-p.build/Objects-normal/arm64/PDFEditor-primary-emit-module.d",
+    "emit-module-diagnostics" : "/Users/pkh0225/Dev/github/PDFEditor/.build/out/Intermediates.noindex/PDFEditor.build/Release/PDFEditor-p.build/Objects-normal/arm64/PDFEditor-primary-emit-module.dia",
+    "pch" : "/Users/pkh0225/Dev/github/PDFEditor/.build/out/Intermediates.noindex/PDFEditor.build/Release/PDFEditor-p.build/Objects-normal/arm64/PDFEditor-primary-Bridging-header.pch",
+    "swift-dependencies" : "/Users/pkh0225/Dev/github/PDFEditor/.build/out/Intermediates.noindex/PDFEditor.build/Release/PDFEditor-p.build/Objects-normal/arm64/PDFEditor-primary.swiftdeps"
+  },
+  "/Users/pkh0225/Dev/github/PDFEditor/Sources/PDFEditor/AnnotatingPDFView.swift" : {
+    "index-unit-output-path" : "/PDFEditor.build/Release/PDFEditor-p.build/Objects-normal/arm64/AnnotatingPDFView.o",
+    "llvm-bc" : "/Users/pkh0225/Dev/github/PDFEditor/.build/out/Intermediates.noindex/PDFEditor.build/Release/PDFEditor-p.build/Objects-normal/arm64/AnnotatingPDFView.bc",
+    "object" : "/Users/pkh0225/Dev/github/PDFEditor/.build/out/Intermediates.noindex/PDFEditor.build/Release/PDFEditor-p.build/Objects-normal/arm64/AnnotatingPDFView.o"
+  },
+  "/Users/pkh0225/Dev/github/PDFEditor/Sources/PDFEditor/AnnotationFactory.swift" : {
+    "index-unit-output-path" : "/PDFEditor.build/Release/PDFEditor-p.build/Objects-normal/arm64/AnnotationFactory.o",
+    "llvm-bc" : "/Users/pkh0225/Dev/github/PDFEditor/.build/out/Intermediates.noindex/PDFEditor.build/Release/PDFEditor-p.build/Objects-normal/arm64/AnnotationFactory.bc",
+    "object" : "/Users/pkh0225/Dev/github/PDFEditor/.build/out/Intermediates.noindex/PDFEditor.build/Release/PDFEditor-p.build/Objects-normal/arm64/AnnotationFactory.o"
+  },
+  "/Users/pkh0225/Dev/github/PDFEditor/Sources/PDFEditor/ContentView.swift" : {
+    "index-unit-output-path" : "/PDFEditor.build/Release/PDFEditor-p.build/Objects-normal/arm64/ContentView.o",
+    "llvm-bc" : "/Users/pkh0225/Dev/github/PDFEditor/.build/out/Intermediates.noindex/PDFEditor.build/Release/PDFEditor-p.build/Objects-normal/arm64/ContentView.bc",
+    "object" : "/Users/pkh0225/Dev/github/PDFEditor/.build/out/Intermediates.noindex/PDFEditor.build/Release/PDFEditor-p.build/Objects-normal/arm64/ContentView.o"
+  },
+  "/Users/pkh0225/Dev/github/PDFEditor/Sources/PDFEditor/DetailToolbar.swift" : {
+    "index-unit-output-path" : "/PDFEditor.build/Release/PDFEditor-p.build/Objects-normal/arm64/DetailToolbar.o",
+    "llvm-bc" : "/Users/pkh0225/Dev/github/PDFEditor/.build/out/Intermediates.noindex/PDFEditor.build/Release/PDFEditor-p.build/Objects-normal/arm64/DetailToolbar.bc",
+    "object" : "/Users/pkh0225/Dev/github/PDFEditor/.build/out/Intermediates.noindex/PDFEditor.build/Release/PDFEditor-p.build/Objects-normal/arm64/DetailToolbar.o"
+  },
+  "/Users/pkh0225/Dev/github/PDFEditor/Sources/PDFEditor/ImagePageFactory.swift" : {
+    "index-unit-output-path" : "/PDFEditor.build/Release/PDFEditor-p.build/Objects-normal/arm64/ImagePageFactory.o",
+    "llvm-bc" : "/Users/pkh0225/Dev/github/PDFEditor/.build/out/Intermediates.noindex/PDFEditor.build/Release/PDFEditor-p.build/Objects-normal/arm64/ImagePageFactory.bc",
+    "object" : "/Users/pkh0225/Dev/github/PDFEditor/.build/out/Intermediates.noindex/PDFEditor.build/Release/PDFEditor-p.build/Objects-normal/arm64/ImagePageFactory.o"
+  },
+  "/Users/pkh0225/Dev/github/PDFEditor/Sources/PDFEditor/PDFEditorApp.swift" : {
+    "index-unit-output-path" : "/PDFEditor.build/Release/PDFEditor-p.build/Objects-normal/arm64/PDFEditorApp.o",
+    "llvm-bc" : "/Users/pkh0225/Dev/github/PDFEditor/.build/out/Intermediates.noindex/PDFEditor.build/Release/PDFEditor-p.build/Objects-normal/arm64/PDFEditorApp.bc",
+    "object" : "/Users/pkh0225/Dev/github/PDFEditor/.build/out/Intermediates.noindex/PDFEditor.build/Release/PDFEditor-p.build/Objects-normal/arm64/PDFEditorApp.o"
+  },
+  "/Users/pkh0225/Dev/github/PDFEditor/Sources/PDFEditor/PDFEditorModel.swift" : {
+    "index-unit-output-path" : "/PDFEditor.build/Release/PDFEditor-p.build/Objects-normal/arm64/PDFEditorModel.o",
+    "llvm-bc" : "/Users/pkh0225/Dev/github/PDFEditor/.build/out/Intermediates.noindex/PDFEditor.build/Release/PDFEditor-p.build/Objects-normal/arm64/PDFEditorModel.bc",
+    "object" : "/Users/pkh0225/Dev/github/PDFEditor/.build/out/Intermediates.noindex/PDFEditor.build/Release/PDFEditor-p.build/Objects-normal/arm64/PDFEditorModel.o"
+  },
+  "/Users/pkh0225/Dev/github/PDFEditor/Sources/PDFEditor/TextPrompt.swift" : {
+    "index-unit-output-path" : "/PDFEditor.build/Release/PDFEditor-p.build/Objects-normal/arm64/TextPrompt.o",
+    "llvm-bc" : "/Users/pkh0225/Dev/github/PDFEditor/.build/out/Intermediates.noindex/PDFEditor.build/Release/PDFEditor-p.build/Objects-normal/arm64/TextPrompt.bc",
+    "object" : "/Users/pkh0225/Dev/github/PDFEditor/.build/out/Intermediates.noindex/PDFEditor.build/Release/PDFEditor-p.build/Objects-normal/arm64/TextPrompt.o"
+  },
+  "/Users/pkh0225/Dev/github/PDFEditor/Sources/PDFEditor/ThumbnailSidebar.swift" : {
+    "index-unit-output-path" : "/PDFEditor.build/Release/PDFEditor-p.build/Objects-normal/arm64/ThumbnailSidebar.o",
+    "llvm-bc" : "/Users/pkh0225/Dev/github/PDFEditor/.build/out/Intermediates.noindex/PDFEditor.build/Release/PDFEditor-p.build/Objects-normal/arm64/ThumbnailSidebar.bc",
+    "object" : "/Users/pkh0225/Dev/github/PDFEditor/.build/out/Intermediates.noindex/PDFEditor.build/Release/PDFEditor-p.build/Objects-normal/arm64/ThumbnailSidebar.o"
+  },
+  "/Users/pkh0225/Dev/github/PDFEditor/Sources/PDFEditor/main.swift" : {
+    "index-unit-output-path" : "/PDFEditor.build/Release/PDFEditor-p.build/Objects-normal/arm64/main.o",
+    "llvm-bc" : "/Users/pkh0225/Dev/github/PDFEditor/.build/out/Intermediates.noindex/PDFEditor.build/Release/PDFEditor-p.build/Objects-normal/arm64/main.bc",
+    "object" : "/Users/pkh0225/Dev/github/PDFEditor/.build/out/Intermediates.noindex/PDFEditor.build/Release/PDFEditor-p.build/Objects-normal/arm64/main.o"
+  }
+}

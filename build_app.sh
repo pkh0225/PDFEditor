@@ -1,5 +1,6 @@
 #!/bin/bash
-# PDFEditor.app 번들을 빌드합니다.  사용법: ./build_app.sh [debug|release]
+# PDFEditor.app 번들을 빌드하고 /Applications 에도 설치합니다.
+# 사용법: ./build_app.sh [debug|release]      (설치를 건너뛰려면 INSTALL=0 ./build_app.sh)
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -24,3 +25,15 @@ cp Resources/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
 codesign --force --deep --sign - "$APP"
 
 echo "빌드 완료: $(pwd)/$APP"
+
+# /Applications 에 복사 (실행 중이면 먼저 종료)
+if [ "${INSTALL:-1}" = "1" ]; then
+    DEST="/Applications/PDFEditor.app"
+    if pgrep -x PDFEditor > /dev/null; then
+        pkill -x PDFEditor || true
+        sleep 1
+    fi
+    rm -rf "$DEST"
+    cp -R "$APP" "$DEST"
+    echo "설치 완료: $DEST"
+fi
