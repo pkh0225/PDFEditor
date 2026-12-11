@@ -1,0 +1,140 @@
+import AppKit
+import PDFKit
+import SwiftUI
+
+/// 왼쪽 썸네일 목록. 행을 우클릭하면 삭제/추가/회전 메뉴가 나타난다.
+struct ThumbnailSidebar: View {
+    let model: PDFEditorModel
+
+    var body: some View {
+        ScrollViewReader { proxy in
+            List(selection: Binding(
+                get: { model.selectedID },
+                set: { model.userSelected($0) }
+            )) {
+                ForEach(Array(model.entries.enumerated()), id: \.element.id) { index, entry in
+                    ThumbnailRow(entry: entry, number: index + 1)
+                        .tag(entry.id)
+                        .contextMenu { contextMenu(for: entry, index: index) }
+                }
+                .onMove { model.move(fromOffsets: $0, toOffset: $1) }
+            }
+            .listStyle(.sidebar)
+            .onChange(of: model.selectedID) { _, newValue in
+                if let newValue {
+                    proxy.scrollTo(newValue)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func contextMenu(for entry: PageEntry, index: Int) -> some View {
+        Button {
+            model.addFiles(relativeTo: entry, below: false)
+        } label: {
+            Label("위에 이미지/PDF 추가…", systemImage: "arrow.up.doc")
+        }
+        Button {
+            model.addFiles(relativeTo: entry, below: true)
+        } label: {
+            Label("아래에 이미지/PDF 추가…", systemImage: "arrow.down.doc")
+        }
+
+        Divider()
+
+        Button {
+            model.rotateRight(entry)
+        } label: {
+            Label("오른쪽으로 90° 회전", systemImage: "rotate.right")
+        }
+        Button {
+            model.rotateLeft(entry)
+        } label: {
+            Label("왼쪽으로 90° 회전", systemImage: "rotate.left")
+        }
+
+        Divider()
+
+        Button {
+            model.moveUp(entry)
+        } label: {
+            Label("위로 이동", systemImage: "arrow.up")
+        }
+        .disabled(index == 0)
+        Button {
+            model.moveDown(entry)
+        } label: {
+            Label("아래로 이동", systemImage: "arrow.down")
+        }
+        .disabled(index >= model.entries.count - 1)
+        Button {
+            model.moveToFirst(entry)
+        } label: {
+            Label("맨 앞으로 이동", systemImage: "arrow.up.to.line")
+        }
+        .disabled(index == 0)
+        Button {
+            model.moveToLast(entry)
+        } label: {
+            Label("맨 뒤로 이동", systemImage: "arrow.down.to.line")
+        }
+        .disabled(index >= model.entries.count - 1)
+
+        Divider()
+
+        Button(role: .destructive) {
+            model.delete(entry)
+        } label: {
+            Label("삭제", systemImage: "trash")
+        }
+        .disabled(model.entries.count <= 1)
+    }
+}
+
+private struct ThumbnailRow: View {
+    let entry: PageEntry
+    let number: Int
+
+    @State private var image: NSImage?
+
+    var body: some View {
+        VStack(spacing: 4) {
+            Group {
+                if let image {
+                    Image(nsImage: image)
+                        .resizable()
+                        .scaledToFit()
+                } else {
+                    Rectangle().fill(.quaternary)
+                        .aspectRatio(0.7, contentMode: .fit)
+                }
+            }
+            .frame(maxWidth: 180)
+            .background(.white)
+            .shadow(color: .black.opacity(0.35), radius: 2, y: 1)
+
+            Text("\(number)")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 6)
+        .contentShape(Rectangle())
+        // 회전 등으로 revision이 바뀌면 썸네일을 다시 그린다.
+        .task(id: entry.revision) {
+            image = Self.render(entry.page)
+        }
+    }
+
+    private static func render(_ page: PDFPage) -> NSImage {
+        var size = page.bounds(for: .cropBox).size
+        if page.rotation % 180 != 0 {
+            size = CGSize(width: size.height, height: size.width)
+        }
+        let targetWidth: CGFloat = 360
+        let scale = targetWidth / max(size.width, 1)
+        let thumbSize = CGSize(width: targetWidth, height: max((size.height * scale).rounded(), 1))
+        return page.thumbnail(of: thumbSize, for: .cropBox)
+    }
+}
