@@ -1,0 +1,11 @@
+{
+  "/Users/pkh0225/Dev/github/PDFEditor/Sources/PDFEditor/AnnotatingPDFView.swift" : {
+    "abi-baseline-json" : "/Users/pkh0225/Dev/github/PDFEditor/.build/out/Intermediates.noindex/PDFEditor.build/Release/PDFEditor-p.build/Objects-normal/arm64/PDFEditor.abi.json",
+    "const-values" : "/Users/pkh0225/Dev/github/PDFEditor/.build/out/Intermediates.noindex/PDFEditor.build/Release/PDFEditor-p.build/Objects-normal/arm64/PDFEditor-primary.swiftconstvalues",
+    "dependencies" : "/Users/pkh0225/Dev/github/PDFEditor/.build/out/Intermediates.noindex/PDFEditor.build/Release/PDFEditor-p.build/Objects-normal/arm64/PDFEditor-primary.d",
+    "diagnostics" : "/Users/pkh0225/Dev/github/PDFEditor/.build/out/Intermediates.noindex/PDFEditor.build/Release/PDFEditor-p.build/Objects-normal/arm64/PDFEditor-primary.dia",
+    "swiftdoc" : "/Users/pkh0225/Dev/github/PDFEditor/.build/out/Intermediates.noindex/PDFEditor.build/Release/PDFEditor-p.build/Objects-normal/arm64/PDFEditor.swiftdoc",
+    "swiftmodule" : "/Users/pkh0225/Dev/github/PDFEditor/.build/out/Intermediates.noindex/PDFEditor.build/Release/PDFEditor-p.build/Objects-normal/arm64/PDFEditor.swiftmodule",
+    "swiftsourceinfo" : "/Users/pkh0225/Dev/github/PDFEditor/.build/out/Intermediates.noindex/PDFEditor.build/Release/PDFEditor-p.build/Objects-normal/arm64/PDFEditor.swiftsourceinfo"
+  }
+}

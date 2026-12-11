@@ -22,13 +22,16 @@ struct ContentView: View {
                     ThumbnailSidebar(model: model)
                         .frame(minWidth: 120, idealWidth: 190, maxWidth: 420)
 
-                    PDFKitView(pdfView: model.pdfView)
-                        .frame(minWidth: 400)
-                        .overlay(alignment: .bottom) { pageIndicator }
+                    VStack(spacing: 0) {
+                        DetailToolbar(model: model)
+                        Divider()
+                        PDFKitView(pdfView: model.pdfView)
+                    }
+                    .frame(minWidth: 480)
                 }
             }
         }
-        .frame(minWidth: 640, minHeight: 420)
+        .frame(minWidth: 720, minHeight: 420)
         .navigationTitle(model.title)
         .toolbar {
             ToolbarItemGroup(placement: .navigation) {
@@ -43,18 +46,6 @@ struct ContentView: View {
                 .help("PDF 열기 (⌘O)")
             }
             ToolbarItemGroup(placement: .primaryAction) {
-                Button { model.undo() } label: {
-                    Label("실행 취소", systemImage: "arrow.uturn.backward")
-                }
-                .disabled(!model.canUndo)
-                .help("실행 취소 (⌘Z)")
-
-                Button { model.redo() } label: {
-                    Label("다시 실행", systemImage: "arrow.uturn.forward")
-                }
-                .disabled(!model.canRedo)
-                .help("다시 실행 (⇧⌘Z)")
-
                 Button { model.save() } label: {
                     Label("저장", systemImage: "square.and.arrow.down")
                 }
@@ -84,18 +75,5 @@ struct ContentView: View {
             .controlSize(.large)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-    }
-
-    @ViewBuilder
-    private var pageIndicator: some View {
-        if let index = model.selectedIndex {
-            Text("\(index + 1) / \(model.entries.count)")
-                .font(.callout.monospacedDigit())
-                .padding(.horizontal, 12)
-                .padding(.vertical, 5)
-                .background(.regularMaterial, in: Capsule())
-                .padding(.bottom, 14)
-                .allowsHitTesting(false)
-        }
     }
 }

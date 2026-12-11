@@ -16,6 +16,12 @@ final class PageEntry: Identifiable {
     }
 }
 
+/// 주석이 놓인 페이지와 영역
+struct AnnotationLocation {
+    let entry: PageEntry
+    let bounds: CGRect
+}
+
 /// 되돌리기/다시 실행이 가능한 편집 동작.
 enum PageEdit {
     case insert(entries: [PageEntry], at: Int)
@@ -23,6 +29,12 @@ enum PageEdit {
     case rotate(entry: PageEntry, degrees: Int)
     /// `from` 위치의 페이지를 `to`(이동 후 최종 인덱스)로 옮긴다.
     case move(entry: PageEntry, from: Int, to: Int)
+    /// 페이지에 주석(텍스트/손글씨)을 추가/삭제/수정한다.
+    case addAnnotation(annotation: PDFAnnotation, entry: PageEntry)
+    case removeAnnotation(annotation: PDFAnnotation, entry: PageEntry)
+    case modifyAnnotation(annotation: PDFAnnotation, entry: PageEntry, from: AnnotationSnapshot, to: AnnotationSnapshot)
+    /// 주석을 다른 페이지로 옮긴다.
+    case relocateAnnotation(annotation: PDFAnnotation, from: AnnotationLocation, to: AnnotationLocation)
 
     var inverse: PageEdit {
         switch self {
@@ -30,6 +42,10 @@ enum PageEdit {
         case let .remove(entries, at): return .insert(entries: entries, at: at)
         case let .rotate(entry, degrees): return .rotate(entry: entry, degrees: -degrees)
         case let .move(entry, from, to): return .move(entry: entry, from: to, to: from)
+        case let .addAnnotation(a, entry): return .removeAnnotation(annotation: a, entry: entry)
+        case let .removeAnnotation(a, entry): return .addAnnotation(annotation: a, entry: entry)
+        case let .modifyAnnotation(a, entry, from, to): return .modifyAnnotation(annotation: a, entry: entry, from: to, to: from)
+        case let .relocateAnnotation(a, from, to): return .relocateAnnotation(annotation: a, from: to, to: from)
         }
     }
 }
@@ -45,12 +61,22 @@ final class PDFEditorModel {
 
     // MARK: - 상태
 
-    let pdfView = PDFView()
+    let pdfView = AnnotatingPDFView()
 
     private(set) var document: PDFDocument?
     private(set) var fileURL: URL?
     private(set) var entries: [PageEntry] = []
     var selectedID: PageEntry.ID?
+
+    /// 현재 선택된 도구 (텍스트 추가 / 손글씨 / 기본)
+    private(set) var tool: EditTool = .select
+    /// 새로 만들 때 쓰는 기본 스타일 (이미 만든 주석과는 연결되지 않는다)
+    private(set) var textColor = AnnotationFactory.defaultTextColor
+    private(set) var textSize = AnnotationFactory.defaultTextSize
+    private(set) var inkColor = AnnotationFactory.defaultInkColor
+    private(set) var inkWidth = AnnotationFactory.defaultInkWidth
+    /// PDFView의 현재 배율 (1.0 = 100%)
+    private(set) var scaleFactor: CGFloat = 1
 
     private(set) var undoStack: [EditRecord] = []
     private(set) var redoStack: [EditRecord] = []
@@ -59,10 +85,13 @@ final class PDFEditorModel {
 
     @ObservationIgnored private var ignorePageChangesUntil: ContinuousClock.Instant = .now
     @ObservationIgnored private var pageChangeTask: Task<Void, Never>?
+    @ObservationIgnored private var scaleChangeTask: Task<Void, Never>?
 
     var isEdited: Bool { document != nil && undoStack.last?.id != savedTopID }
     var canUndo: Bool { !undoStack.isEmpty }
     var canRedo: Bool { !redoStack.isEmpty }
+
+    var zoomPercent: Int { Int((scaleFactor * 100).rounded()) }
 
     var selectedIndex: Int? {
         guard let selectedID else { return nil }
@@ -88,12 +117,21 @@ final class PDFEditorModel {
         pdfView.displayDirection = .vertical
         pdfView.displaysPageBreaks = true
         pdfView.backgroundColor = .underPageBackgroundColor
+        pdfView.minScaleFactor = 0.1
+        pdfView.maxScaleFactor = 8
+        configureAnnotationCallbacks()
 
         // 상세 화면을 스크롤해서 현재 페이지가 바뀌면 썸네일 선택을 맞춰준다.
         let pdfView = self.pdfView
         pageChangeTask = Task { [weak self] in
             for await _ in NotificationCenter.default.notifications(named: .PDFViewPageChanged, object: pdfView) {
                 self?.pdfPageChanged()
+            }
+        }
+        // 확대/축소(휠, 핀치, 화면 맞춤 포함)가 바뀌면 배율 표시를 맞춘다.
+        scaleChangeTask = Task { [weak self] in
+            for await _ in NotificationCenter.default.notifications(named: .PDFViewScaleChanged, object: pdfView) {
+                self?.scaleFactor = pdfView.scaleFactor
             }
         }
     }
@@ -154,7 +192,10 @@ final class PDFEditorModel {
         undoStack = []
         redoStack = []
         savedTopID = nil
+        setTool(.select)
+        pdfView.deselectAnnotation()
         pdfView.document = doc
+        scaleFactor = pdfView.scaleFactor
         if let first = entries.first {
             selectedID = first.id
             navigate(to: first)
@@ -303,6 +344,8 @@ final class PDFEditorModel {
     private func apply(_ edit: PageEdit) {
         guard let document else { return }
         var focus: PageEntry?
+        /// 선택/스크롤을 바꾸지 않고, 화면에 안 보일 때만 해당 페이지로 이동할 대상
+        var reveal: PageEntry?
 
         switch edit {
         case let .insert(newEntries, at):
@@ -328,12 +371,257 @@ final class PDFEditorModel {
             entries.remove(at: from)
             entries.insert(entry, at: to)
             focus = entry
+
+        case let .addAnnotation(annotation, entry):
+            entry.page.addAnnotation(annotation)
+            didChangeAnnotations(on: entry)
+            reveal = entry
+
+        case let .removeAnnotation(annotation, entry):
+            pdfView.deselectIfNeeded(annotation)
+            entry.page.removeAnnotation(annotation)
+            didChangeAnnotations(on: entry)
+            reveal = entry
+
+        case let .modifyAnnotation(annotation, entry, _, to):
+            // 제거 후 다시 붙여서 PDFKit이 모양을 새로 그리게 한다.
+            entry.page.removeAnnotation(annotation)
+            AnnotationFactory.apply(to, to: annotation)
+            entry.page.addAnnotation(annotation)
+            didChangeAnnotations(on: entry)
+            pdfView.updateOverlay()
+            reveal = entry
+
+        case let .relocateAnnotation(annotation, from, to):
+            // 드래그 중에 이미 새 페이지로 옮겨져 있을 수 있으므로 양쪽에서 지우고 다시 붙인다.
+            from.entry.page.removeAnnotation(annotation)
+            to.entry.page.removeAnnotation(annotation)
+            annotation.bounds = to.bounds
+            to.entry.page.addAnnotation(annotation)
+            didChangeAnnotations(on: from.entry)
+            if from.entry !== to.entry { didChangeAnnotations(on: to.entry) }
+            if pdfView.selectedAnnotation === annotation {
+                pdfView.select(annotation, on: to.entry.page)
+            }
+            reveal = to.entry
         }
 
         pdfView.layoutDocumentView()
         if let focus {
             selectedID = focus.id
             navigate(to: focus)
+        } else if let reveal, !pdfView.visiblePages.contains(reveal.page) {
+            selectedID = reveal.id
+            navigate(to: reveal)
+        }
+    }
+
+    private func didChangeAnnotations(on entry: PageEntry) {
+        entry.revision += 1  // 썸네일 갱신
+        pdfView.annotationsChanged(on: entry.page)
+    }
+
+    // MARK: - 상세 화면 툴바: 페이지 이동 / 확대·축소
+
+    /// 1부터 시작하는 페이지 번호로 이동 (범위를 벗어나면 가까운 페이지로 보정)
+    func goToPage(number: Int) {
+        guard !entries.isEmpty else { return }
+        let index = min(max(number, 1), entries.count) - 1
+        userSelected(entries[index].id)
+    }
+
+    private static let zoomSteps: [CGFloat] = [0.1, 0.25, 0.5, 0.75, 1, 1.25, 1.5, 2, 3, 4, 6, 8]
+
+    func zoomIn() {
+        let next = Self.zoomSteps.first { $0 > scaleFactor + 0.005 } ?? Self.zoomSteps.last!
+        setScale(next)
+    }
+
+    func zoomOut() {
+        let next = Self.zoomSteps.last { $0 < scaleFactor - 0.005 } ?? Self.zoomSteps.first!
+        setScale(next)
+    }
+
+    func setZoomPercent(_ percent: Int) {
+        setScale(CGFloat(percent) / 100)
+    }
+
+    private func setScale(_ scale: CGFloat) {
+        pdfView.autoScales = false
+        pdfView.scaleFactor = min(max(scale, pdfView.minScaleFactor), pdfView.maxScaleFactor)
+        scaleFactor = pdfView.scaleFactor
+    }
+
+    /// 창 너비에 맞춰 자동으로 배율을 조절한다.
+    func fitToWindow() {
+        pdfView.autoScales = true
+        scaleFactor = pdfView.scaleFactor
+    }
+
+    /// 현재 보고 있는(선택된) 페이지를 90° 회전 (기본: 오른쪽)
+    func rotateCurrentPage(left: Bool = false) {
+        guard let id = selectedID, let entry = entries.first(where: { $0.id == id }) else { return }
+        if left { rotateLeft(entry) } else { rotateRight(entry) }
+    }
+
+    // MARK: - 텍스트 / 손글씨 주석
+
+    func setTool(_ newTool: EditTool) {
+        tool = newTool
+        pdfView.tool = newTool
+    }
+
+    /// 같은 도구를 다시 누르면 기본 도구로 돌아간다.
+    func toggleTool(_ newTool: EditTool) {
+        setTool(tool == newTool ? .select : newTool)
+    }
+
+    // MARK: - 색 / 크기 (새로 만들 때의 기본값)
+
+    /// 상단 바 색 버튼에 표시할 색: 손글씨 도구가 켜져 있으면 손글씨, 아니면 텍스트의 기본 색
+    var defaultColorForCurrentTool: NSColor {
+        tool == .draw ? inkColor : textColor
+    }
+
+    /// 새로 만들 텍스트/손글씨의 기본 색·크기를 바꾼다.
+    /// 이미 만든 주석에는 영향을 주지 않는다. (기존 주석은 더블클릭으로 수정)
+    func setDefaultStyle(for target: StyleTarget, color: NSColor? = nil, size: CGFloat? = nil) {
+        switch target {
+        case .text:
+            if let color { textColor = color }
+            if let size { textSize = size }
+        case .ink:
+            if let color { inkColor = color }
+            if let size { inkWidth = size }
+            pdfView.inkColor = inkColor
+            pdfView.inkWidth = inkWidth
+        }
+    }
+
+    private func entry(for page: PDFPage) -> PageEntry? {
+        entries.first { $0.page === page }
+    }
+
+    private func configureAnnotationCallbacks() {
+        pdfView.onPlaceText = { [weak self] page, point in
+            self?.placeText(on: page, at: point)
+        }
+        pdfView.onStroke = { [weak self] page, points in
+            guard let self, let entry = self.entry(for: page) else { return }
+            let annotation = AnnotationFactory.makeInk(points: points, color: self.inkColor, width: self.inkWidth)
+            self.perform(.addAnnotation(annotation: annotation, entry: entry))
+        }
+        pdfView.onMoveAnnotation = { [weak self] annotation, page, fromBounds, toBounds in
+            guard let self, let entry = self.entry(for: page) else { return }
+            var from = AnnotationFactory.snapshot(of: annotation)
+            from.bounds = fromBounds
+            var to = from
+            to.bounds = toBounds
+            self.perform(.modifyAnnotation(annotation: annotation, entry: entry, from: from, to: to))
+        }
+        pdfView.onRelocateAnnotation = { [weak self] annotation, fromPage, fromBounds, toPage, toBounds in
+            guard let self, let fromEntry = self.entry(for: fromPage), let toEntry = self.entry(for: toPage) else { return }
+            self.perform(.relocateAnnotation(
+                annotation: annotation,
+                from: AnnotationLocation(entry: fromEntry, bounds: fromBounds),
+                to: AnnotationLocation(entry: toEntry, bounds: toBounds)))
+        }
+        pdfView.onEditAnnotation = { [weak self] annotation, page in
+            guard let self else { return }
+            if AnnotationFactory.isFreeText(annotation) {
+                self.editText(of: annotation, on: page)
+            } else {
+                self.editInkStyle(of: annotation, on: page)
+            }
+        }
+        pdfView.onDeleteAnnotation = { [weak self] annotation, page in
+            guard let self, let entry = self.entry(for: page) else { return }
+            self.perform(.removeAnnotation(annotation: annotation, entry: entry))
+        }
+    }
+
+    private func placeText(on page: PDFPage, at point: CGPoint) {
+        guard let entry = entry(for: page),
+              let result = TextPrompt.run(
+                title: "텍스트 추가", message: "페이지에 넣을 내용과 스타일을 정하세요",
+                initialText: "", initialColor: textColor, initialSize: textSize),
+              !result.text.isEmpty else { return }
+
+        let annotation = AnnotationFactory.makeText(
+            result.text, topLeft: point, in: page, color: result.color, fontSize: result.size)
+        perform(.addAnnotation(annotation: annotation, entry: entry))
+
+        // 입력창에서 고른 색/크기를 다음 텍스트의 기본값으로 기억한다.
+        textColor = result.color
+        textSize = result.size
+
+        // 한 번 추가하면 기본 도구로 돌아가서 바로 위치를 옮길 수 있게 한다.
+        setTool(.select)
+        pdfView.select(annotation, on: page)
+    }
+
+    private func editText(of annotation: PDFAnnotation, on page: PDFPage) {
+        let from = AnnotationFactory.snapshot(of: annotation)
+        guard let entry = entry(for: page),
+              let result = TextPrompt.run(
+                title: "텍스트 수정", message: "내용과 스타일을 수정하세요",
+                initialText: annotation.contents ?? "",
+                initialColor: from.color ?? textColor,
+                initialSize: from.size ?? textSize),
+              !result.text.isEmpty else { return }
+
+        let changed = result.text != from.contents
+            || !AnnotationFactory.isSame(result.color, from.color)
+            || result.size != from.size
+        guard changed else { return }
+
+        var to = from
+        to.contents = result.text
+        to.color = result.color
+        to.size = result.size
+        // 왼쪽 위 모서리를 유지한 채 크기만 새 내용에 맞춘다.
+        to.bounds = AnnotationFactory.textBounds(
+            for: result.text,
+            topLeft: CGPoint(x: from.bounds.minX, y: from.bounds.maxY),
+            fontSize: result.size)
+        perform(.modifyAnnotation(annotation: annotation, entry: entry, from: from, to: to))
+        pdfView.select(annotation, on: page)
+    }
+
+    /// 손글씨를 더블클릭했을 때: 색과 굵기를 수정한다.
+    private func editInkStyle(of annotation: PDFAnnotation, on page: PDFPage) {
+        let from = AnnotationFactory.snapshot(of: annotation)
+        guard let entry = entry(for: page),
+              let result = TextPrompt.runInkStyle(
+                title: "손글씨 수정", message: "색상과 굵기를 수정하세요",
+                initialColor: from.color ?? inkColor, initialWidth: from.size ?? inkWidth) else { return }
+
+        var to = from
+        to.color = result.color
+        to.size = result.size
+        guard !AnnotationFactory.isSame(from.color, to.color) || from.size != to.size else { return }
+        perform(.modifyAnnotation(annotation: annotation, entry: entry, from: from, to: to))
+        pdfView.select(annotation, on: page)
+    }
+
+    // MARK: - 인쇄
+
+    /// 현재 문서(회전, 추가한 텍스트/손글씨 주석 포함)를 인쇄한다.
+    func printDocument() {
+        guard let document else { return }
+        let info = (NSPrintInfo.shared.copy() as? NSPrintInfo) ?? NSPrintInfo()
+        guard let operation = document.printOperation(
+            for: info, scalingMode: .pageScaleDownToFit, autoRotate: true
+        ) else {
+            showError("인쇄를 시작할 수 없습니다.")
+            return
+        }
+        operation.jobTitle = fileURL?.lastPathComponent ?? "제목 없음.pdf"
+        if let window = pdfView.window {
+            // 창에 붙는 시트 형태로 인쇄 대화상자를 띄운다.
+            operation.runModal(for: window, delegate: nil, didRun: nil, contextInfo: nil)
+        } else {
+            operation.run()
         }
     }
 
