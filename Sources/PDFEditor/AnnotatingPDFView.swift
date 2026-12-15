@@ -38,6 +38,8 @@ final class AnnotatingPDFView: PDFView {
     /// 선택된 주석이 없을 때 Delete 키를 누르면: 현재 선택된 페이지 삭제 요청
     var onDeletePage: (() -> Void)?
     var onDeleteAnnotation: ((PDFAnnotation, PDFPage) -> Void)?
+    /// 뷰 크기가 잡힐 때마다. 처음 레이아웃에서 화면 맞춤을 적용하는 데 쓴다.
+    var onBoundsLayout: (() -> Void)?
 
     private enum Drag {
         case stroke(page: PDFPage, points: [CGPoint], preview: PDFAnnotation?)
@@ -271,6 +273,7 @@ final class AnnotatingPDFView: PDFView {
     override func layout() {
         super.layout()
         updateOverlay()
+        onBoundsLayout?()
     }
 
     // MARK: - 보조
