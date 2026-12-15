@@ -858,8 +858,12 @@ final class PDFEditorModel {
             alert.informativeText = savedCount == 1
                 ? "1개 파일을 저장했습니다.\n\(directory.path)"
                 : "\(savedCount)개 파일을 저장했습니다.\n\(directory.path)"
-            alert.addButton(withTitle: "확인")
-            alert.runModal()
+            alert.addButton(withTitle: "폴더 열기")
+            let close = alert.addButton(withTitle: "닫기")
+            close.keyEquivalent = "\u{1b}"
+            if alert.runModal() == .alertFirstButtonReturn {
+                NSWorkspace.shared.open(directory)
+            }
         } else {
             showError("\(savedCount)개 파일을 저장했습니다.\n저장하지 못한 페이지: " + failed.joined(separator: ", "))
         }
