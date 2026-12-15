@@ -47,4 +47,36 @@ enum ImagePageFactory {
               let page = document.page(at: 0) else { return nil }
         return (page.copy() as? PDFPage) ?? page
     }
+
+    /// 페이지를 `width`에 맞춰 다시 그린다. 회전은 내용에 반영되고, 결과는 회전 0이다.
+    /// 이미 그 너비면 nil (원본을 그대로 쓴다).
+    static func fitted(_ page: PDFPage, width: CGFloat) -> PDFPage? {
+        let box = page.bounds(for: .cropBox)
+        let rotation = page.rotation
+        let displayWidth = rotation % 180 != 0 ? box.height : box.width
+        let displayHeight = rotation % 180 != 0 ? box.width : box.height
+        guard displayWidth > 1, width > 1, abs(displayWidth - width) >= 2 else { return nil }
+
+        let scale = width / displayWidth
+        var media = CGRect(
+            x: 0, y: 0,
+            width: width,
+            height: max((displayHeight * scale).rounded(), 1)
+        )
+        let data = NSMutableData()
+        guard let consumer = CGDataConsumer(data: data as CFMutableData),
+              let context = CGContext(consumer: consumer, mediaBox: &media, nil) else { return nil }
+
+        context.beginPDFPage(nil)
+        context.saveGState()
+        context.scaleBy(x: scale, y: scale)
+        page.draw(with: .cropBox, to: context)
+        context.restoreGState()
+        context.endPDFPage()
+        context.closePDF()
+
+        guard let document = PDFDocument(data: data as Data),
+              let drawn = document.page(at: 0) else { return nil }
+        return (drawn.copy() as? PDFPage) ?? drawn
+    }
 }

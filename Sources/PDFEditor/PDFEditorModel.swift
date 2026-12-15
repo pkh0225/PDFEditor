@@ -88,6 +88,11 @@ final class PDFEditorModel {
     @ObservationIgnored private var ignorePageChangesUntil: ContinuousClock.Instant = .now
     @ObservationIgnored private var pageChangeTask: Task<Void, Never>?
     @ObservationIgnored private var scaleChangeTask: Task<Void, Never>?
+    @ObservationIgnored private var frameChangeTask: Task<Void, Never>?
+    /// 맞춤 배율을 우리가 적용하는 중인지. 이 동안의 배율 알림은 맞춤 모드를 끄지 않는다.
+    @ObservationIgnored private var applyingFit = false
+    /// 이 문서의 페이지를 맞출 공통 가로 길이. 크기가 다른 페이지도 같은 배율로 창을 채운다.
+    @ObservationIgnored private var uniformPageWidth: CGFloat = 595
 
     var isEdited: Bool { document != nil && undoStack.last?.id != savedTopID }
     var canUndo: Bool { !undoStack.isEmpty }
@@ -119,9 +124,15 @@ final class PDFEditorModel {
         pdfView.displayDirection = .vertical
         pdfView.displaysPageBreaks = true
         pdfView.backgroundColor = .underPageBackgroundColor
-        pdfView.minScaleFactor = 0.1
+        // 고해상도 스캔(수천 pt)도 창에 맞출 수 있게 최소 배율을 낮춘다.
+        pdfView.minScaleFactor = 0.02
         pdfView.maxScaleFactor = 8
+        pdfView.postsFrameChangedNotifications = true
         configureAnnotationCallbacks()
+        pdfView.onBoundsLayout = { [weak self] in
+            guard let self, self.isFitToWindow, !self.applyingFit else { return }
+            self.applyFitScale()
+        }
 
         // 상세 화면을 스크롤해서 현재 페이지가 바뀌면 썸네일 선택을 맞춰준다.
         let pdfView = self.pdfView
@@ -133,11 +144,33 @@ final class PDFEditorModel {
         // 확대/축소(휠, 핀치, 화면 맞춤 포함)가 바뀌면 배율 표시를 맞춘다.
         scaleChangeTask = Task { [weak self] in
             for await _ in NotificationCenter.default.notifications(named: .PDFViewScaleChanged, object: pdfView) {
-                self?.scaleFactor = pdfView.scaleFactor
-                // 핀치 등으로 배율을 직접 바꾸면 PDFView가 자동 맞춤을 끈다.
-                self?.isFitToWindow = pdfView.autoScales
+                self?.pdfScaleChanged()
             }
         }
+        // 창·스플릿 크기가 바뀌면 보고 있는 페이지에 다시 맞춘다.
+        frameChangeTask = Task { [weak self] in
+            for await _ in NotificationCenter.default.notifications(named: NSView.frameDidChangeNotification, object: pdfView) {
+                guard let self, self.isFitToWindow, !self.applyingFit else { continue }
+                self.applyFitScale()
+            }
+        }
+    }
+
+    /// 핀치·휠로 배율을 직접 바꾸면 맞춤 모드를 끈다.
+    /// 맞춤 적용으로 생긴 알림(조금 늦게 도착하는 경우 포함)은 무시한다.
+    private func pdfScaleChanged() {
+        let newScale = pdfView.scaleFactor
+        if applyingFit {
+            scaleFactor = newScale
+            return
+        }
+        if isFitToWindow, abs(newScale - scaleFactor) < 0.015 {
+            return
+        }
+        if isFitToWindow {
+            isFitToWindow = false
+        }
+        scaleFactor = newScale
     }
 
     // MARK: - 열기
@@ -190,6 +223,9 @@ final class PDFEditorModel {
     }
 
     private func load(_ doc: PDFDocument, url: URL?) {
+        // 페이지 가로 길이가 다르면, 보기 전에 같은 너비로 맞춰 둔다.
+        // 그래야 인덱스가 바뀌기 전에도 모든 페이지가 창을 채운다.
+        uniformPageWidth = normalizePageWidths(in: doc)
         document = doc
         fileURL = url
         entries = (0..<doc.pageCount).compactMap { doc.page(at: $0) }.map(PageEntry.init)
@@ -231,6 +267,10 @@ final class PDFEditorModel {
     }
 
     private func pdfPageChanged() {
+        // 페이지 크기가 달라도 지금 보는 페이지가 창을 채우도록 배율을 다시 맞춘다.
+        if isFitToWindow {
+            applyFitScale()
+        }
         guard .now >= ignorePageChangesUntil else { return }
         guard let page = pdfView.currentPage,
               let entry = entries.first(where: { $0.page === page }) else { return }
@@ -318,10 +358,7 @@ final class PDFEditorModel {
         panel.message = below ? "아래에 추가할 이미지/PDF를 선택하세요" : "위에 추가할 이미지/PDF를 선택하세요"
         guard panel.runModal() == .OK, !panel.urls.isEmpty else { return }
 
-        // 이미지 페이지의 가로 길이는 기준 페이지(회전 반영)에 맞춘다.
-        let bounds = entry.page.bounds(for: .cropBox)
-        let isSideways = entry.page.rotation % 180 != 0
-        let width = isSideways ? bounds.height : bounds.width
+        let width = uniformPageWidth
 
         var newEntries: [PageEntry] = []
         var failed: [String] = []
@@ -340,6 +377,7 @@ final class PDFEditorModel {
                     indices = picked
                 }
                 let pages = indices.compactMap { source.page(at: $0)?.copy() as? PDFPage }
+                    .map { ImagePageFactory.fitted($0, width: width) ?? $0 }
                 if pages.isEmpty {
                     failed.append(url.lastPathComponent)
                 } else {
@@ -365,6 +403,10 @@ final class PDFEditorModel {
         var size = entry.page.bounds(for: .cropBox).size
         if entry.page.rotation % 180 != 0 {
             size = CGSize(width: size.height, height: size.width)
+        }
+        if size.width > 0, abs(size.width - uniformPageWidth) >= 2 {
+            let scale = uniformPageWidth / size.width
+            size = CGSize(width: uniformPageWidth, height: max((size.height * scale).rounded(), 1))
         }
         guard size.width > 0, size.height > 0,
               let page = ImagePageFactory.makeBlankPage(size: size) else {
@@ -466,6 +508,9 @@ final class PDFEditorModel {
         }
 
         pdfView.layoutDocumentView()
+        if isFitToWindow {
+            applyFitScale()
+        }
         if let focus {
             selectedID = focus.id
             navigate(to: focus)
@@ -513,13 +558,81 @@ final class PDFEditorModel {
     }
 
     /// 창 너비에 맞춰 자동으로 배율을 조절한다.
+    /// 페이지마다 크기가 달라도, 지금 보고 있는 페이지가 창을 꽉 채우도록 맞춘다.
     func fitToWindow() {
-        // 현재 창 크기에 맞는 배율을 즉시 적용한 뒤, 창 크기가 바뀌어도 계속 맞추도록 자동 맞춤을 켠다.
-        let fit = pdfView.scaleFactorForSizeToFit
-        if fit > 0 { pdfView.scaleFactor = fit }
-        pdfView.autoScales = true
         isFitToWindow = true
+        applyFitScale()
+    }
+
+    /// 크기가 다른 페이지를 같은 가로 길이로 맞춘다. 이미 그 너비인 페이지는 그대로 둔다.
+    /// 반환값은 맞춘 가로 길이.
+    private func normalizePageWidths(in doc: PDFDocument) -> CGFloat {
+        let pages = (0..<doc.pageCount).compactMap { doc.page(at: $0) }
+        let target = Self.commonDisplayWidth(of: pages)
+        for index in stride(from: doc.pageCount - 1, through: 0, by: -1) {
+            guard let page = doc.page(at: index),
+                  let fitted = ImagePageFactory.fitted(page, width: target) else { continue }
+            doc.removePage(at: index)
+            doc.insert(fitted, at: index)
+        }
+        return target
+    }
+
+    /// 가장 많은 페이지가 쓰는 가로 길이. 일반 용지보다 훨씬 큰 스캔(픽셀을 pt로 저장)은 제외한다.
+    private static func commonDisplayWidth(of pages: [PDFPage]) -> CGFloat {
+        let widths = pages.map { displayWidth(of: $0) }.filter { $0 > 1 }
+        guard let widest = widths.max() else { return 595 }
+        let paper = widths.filter { $0 <= 1300 }
+        let pool = paper.isEmpty ? widths : paper
+        var counts: [Int: Int] = [:]
+        var bestCount = 0
+        var bestWidth = pool.max() ?? widest
+        for width in pool {
+            let key = Int((width / 2).rounded())
+            let count = counts[key, default: 0] + 1
+            counts[key] = count
+            if count > bestCount || (count == bestCount && width > bestWidth) {
+                bestCount = count
+                bestWidth = width
+            }
+        }
+        return bestWidth
+    }
+
+    /// 화면에 보이는 페이지 너비(회전 반영).
+    private static func displayWidth(of page: PDFPage) -> CGFloat {
+        let box = page.bounds(for: .cropBox)
+        return page.rotation % 180 != 0 ? box.height : box.width
+    }
+
+    private func displayWidth(of page: PDFPage) -> CGFloat {
+        let box = page.bounds(for: .cropBox)
+        return page.rotation % 180 != 0 ? box.height : box.width
+    }
+
+    /// 맞춤 모드일 때, 현재 페이지 너비가 창 너비와 같아지도록 배율을 적용한다.
+    private func applyFitScale() {
+        guard isFitToWindow, !applyingFit else { return }
+        guard let page = pdfView.currentPage ?? document?.page(at: 0) else { return }
+        let currentWidth = displayWidth(of: page)
+        guard currentWidth > 0 else { return }
+
+        // scaleFactorForSizeToFit은 가장 넓은 페이지가 창에 맞는 배율이다.
+        // 지금 페이지 너비 비율만큼 키우면 이 페이지도 같은 너비로 채워진다.
+        let widest = entries.map { displayWidth(of: $0.page) }.max() ?? currentWidth
+        let fit = pdfView.scaleFactorForSizeToFit
+        guard fit > 0, widest > 0 else { return }
+        let scale = min(max(fit * (widest / currentWidth), pdfView.minScaleFactor), pdfView.maxScaleFactor)
+        guard abs(pdfView.scaleFactor - scale) > 0.01 else {
+            scaleFactor = pdfView.scaleFactor
+            return
+        }
+
+        applyingFit = true
+        pdfView.autoScales = false
+        pdfView.scaleFactor = scale
         scaleFactor = pdfView.scaleFactor
+        applyingFit = false
     }
 
     /// 현재 보고 있는(선택된) 페이지를 90° 회전 (기본: 오른쪽)
