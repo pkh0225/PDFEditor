@@ -10,6 +10,9 @@ final class PageEntry: Identifiable {
     let page: PDFPage
     /// 회전 등으로 썸네일을 다시 그려야 할 때 증가한다.
     var revision = 0
+    /// 왼쪽 목록에 그려 둔 썸네일. 이미지 저장 선택 창에서 그대로 쓴다.
+    @ObservationIgnored var thumbnail: NSImage?
+    @ObservationIgnored var thumbnailRevision = -1
 
     init(page: PDFPage) {
         self.page = page
@@ -803,6 +806,98 @@ final class PDFEditorModel {
         } else {
             operation.run()
         }
+    }
+
+    // MARK: - 페이지를 이미지로 저장
+
+    /// 썸네일로 페이지를 고른 뒤, 선택한 페이지를 JPG 파일로 저장한다.
+    func exportPagesAsImages() {
+        guard let document, document.pageCount > 0 else { return }
+        let fileName = fileURL?.deletingPathExtension().lastPathComponent ?? "제목 없음"
+        let previews = entries.map { PageThumbnails.image(for: $0) }
+        guard let indices = PDFPagePicker.run(
+            document: document,
+            fileName: fileName,
+            title: "이미지로 저장할 페이지를 선택하세요",
+            confirmTitle: "저장",
+            images: previews
+        ), !indices.isEmpty else { return }
+
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.canCreateDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.prompt = "저장"
+        panel.message = indices.count == 1
+            ? "선택한 페이지를 JPG 이미지로 저장할 폴더를 선택하세요."
+            : "선택한 \(indices.count)페이지를 JPG 이미지로 저장할 폴더를 선택하세요. 파일 이름 뒤에 페이지 번호가 붙습니다."
+        panel.directoryURL = fileURL?.deletingLastPathComponent()
+            ?? FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
+        guard panel.runModal() == .OK, let directory = panel.url else { return }
+
+        var failed: [String] = []
+        for index in indices {
+            let destination = directory.appendingPathComponent("\(fileName)_\(index + 1).jpg")
+            guard let page = document.page(at: index), let data = Self.jpegData(of: page) else {
+                failed.append("\(index + 1)페이지")
+                continue
+            }
+            do {
+                try data.write(to: destination, options: .atomic)
+            }
+            catch {
+                failed.append("\(index + 1)페이지")
+            }
+        }
+        let savedCount = indices.count - failed.count
+        if failed.isEmpty {
+            let alert = NSAlert()
+            alert.alertStyle = .informational
+            alert.messageText = "이미지 저장이 완료되었습니다"
+            alert.informativeText = savedCount == 1
+                ? "1개 파일을 저장했습니다.\n\(directory.path)"
+                : "\(savedCount)개 파일을 저장했습니다.\n\(directory.path)"
+            alert.addButton(withTitle: "확인")
+            alert.runModal()
+        } else {
+            showError("\(savedCount)개 파일을 저장했습니다.\n저장하지 못한 페이지: " + failed.joined(separator: ", "))
+        }
+    }
+
+    /// 페이지를 2배 해상도 JPG로 만든다. 회전된 페이지도 보이는 방향 그대로 저장된다.
+    private static func jpegData(of page: PDFPage) -> Data? {
+        var size = page.bounds(for: .cropBox).size
+        if page.rotation % 180 != 0 {
+            size = CGSize(width: size.height, height: size.width)
+        }
+        let scale: CGFloat = 2
+        let pixelsWide = Int(max((size.width * scale).rounded(), 1))
+        let pixelsHigh = Int(max((size.height * scale).rounded(), 1))
+        guard let rep = NSBitmapImageRep(
+            bitmapDataPlanes: nil,
+            pixelsWide: pixelsWide,
+            pixelsHigh: pixelsHigh,
+            bitsPerSample: 8,
+            samplesPerPixel: 4,
+            hasAlpha: true,
+            isPlanar: false,
+            colorSpaceName: .deviceRGB,
+            bytesPerRow: 0,
+            bitsPerPixel: 0
+        ), let graphics = NSGraphicsContext(bitmapImageRep: rep) else { return nil }
+
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = graphics
+        graphics.imageInterpolation = .high
+        graphics.cgContext.setFillColor(NSColor.white.cgColor)
+        graphics.cgContext.fill(CGRect(x: 0, y: 0, width: pixelsWide, height: pixelsHigh))
+        graphics.cgContext.saveGState()
+        graphics.cgContext.scaleBy(x: scale, y: scale)
+        page.draw(with: .cropBox, to: graphics.cgContext)
+        graphics.cgContext.restoreGState()
+        NSGraphicsContext.restoreGraphicsState()
+        return rep.representation(using: .jpeg, properties: [.compressionFactor: 0.9])
     }
 
     // MARK: - 저장
