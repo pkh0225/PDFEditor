@@ -138,11 +138,17 @@ private struct ThumbnailRow: View {
         .contentShape(Rectangle())
         // 회전 등으로 revision이 바뀌면 썸네일을 다시 그린다.
         .task(id: entry.revision) {
-            image = Self.render(entry.page)
+            let rendered = PageThumbnails.image(for: entry.page)
+            entry.thumbnail = rendered
+            entry.thumbnailRevision = entry.revision
+            image = rendered
         }
     }
+}
 
-    private static func render(_ page: PDFPage) -> NSImage {
+/// 왼쪽 목록과 페이지 선택 창이 같이 쓰는 썸네일.
+enum PageThumbnails {
+    static func image(for page: PDFPage) -> NSImage {
         var size = page.bounds(for: .cropBox).size
         if page.rotation % 180 != 0 {
             size = CGSize(width: size.height, height: size.width)
@@ -151,5 +157,17 @@ private struct ThumbnailRow: View {
         let scale = targetWidth / max(size.width, 1)
         let thumbSize = CGSize(width: targetWidth, height: max((size.height * scale).rounded(), 1))
         return page.thumbnail(of: thumbSize, for: .cropBox)
+    }
+
+    /// 왼쪽 목록에 이미 있는 이미지를 우선 쓰고, 아직 없으면 같은 방식으로 만든다.
+    @MainActor
+    static func image(for entry: PageEntry) -> NSImage {
+        if entry.thumbnailRevision == entry.revision, let thumbnail = entry.thumbnail {
+            return thumbnail
+        }
+        let rendered = image(for: entry.page)
+        entry.thumbnail = rendered
+        entry.thumbnailRevision = entry.revision
+        return rendered
     }
 }

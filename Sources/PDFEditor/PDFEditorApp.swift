@@ -25,6 +25,9 @@ struct PDFEditorApp: App {
                 Button("새 이름으로 저장…") { model.saveAs() }
                     .keyboardShortcut("s", modifiers: [.command, .shift])
                     .disabled(model.document == nil)
+                Button("페이지를 이미지로 저장…") { model.exportPagesAsImages() }
+                    .keyboardShortcut("e", modifiers: [.command, .shift])
+                    .disabled(model.document == nil)
             }
             CommandGroup(replacing: .printItem) {
                 Button("인쇄…") { model.printDocument() }

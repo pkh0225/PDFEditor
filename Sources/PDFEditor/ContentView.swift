@@ -51,6 +51,12 @@ struct ContentView: View {
                 }
                 .disabled(!model.canSave)
                 .help("저장 (⌘S)")
+
+                Button { model.exportPagesAsImages() } label: {
+                    Label("이미지로 저장", systemImage: "photo.on.rectangle")
+                }
+                .disabled(model.document == nil)
+                .help("선택한 페이지를 이미지로 저장 (⇧⌘E)")
             }
         }
         .dropDestination(for: URL.self) { urls, _ in
