@@ -12,6 +12,7 @@ struct PDFEditorApp: App {
         }
         .defaultSize(width: 1100, height: 760)
         .commands {
+            AboutCommands()
             CommandGroup(replacing: .newItem) {
                 Button("새 PDF 만들기") { model.newBlankDocument() }
                     .keyboardShortcut("n")
@@ -41,6 +42,23 @@ struct PDFEditorApp: App {
                 Button("다시 실행") { model.redo() }
                     .keyboardShortcut("z", modifiers: [.command, .shift])
                     .disabled(!model.canRedo)
+            }
+        }
+
+        Window("PDFEditor 정보", id: "about") {
+            AboutView()
+        }
+        .windowResizability(.contentSize)
+    }
+}
+
+private struct AboutCommands: Commands {
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some Commands {
+        CommandGroup(replacing: .appInfo) {
+            Button("PDFEditor 정보") {
+                openWindow(id: "about")
             }
         }
     }
