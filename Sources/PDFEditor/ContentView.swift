@@ -46,6 +46,11 @@ struct ContentView: View {
                     }
                     .frame(minWidth: 480)
                 }
+                .overlay {
+                    if model.isStraightening {
+                        straighteningOverlay
+                    }
+                }
             }
         }
         .frame(minWidth: 720, minHeight: 420)
@@ -88,6 +93,22 @@ struct ContentView: View {
             return true
         }
         .hideSystemTextFormattingMenu()
+    }
+
+    private var straighteningOverlay: some View {
+        ZStack {
+            Color.black.opacity(0.18)
+            VStack(spacing: 12) {
+                ProgressView()
+                    .controlSize(.large)
+                Text(model.straighteningLabel)
+                    .font(.headline)
+            }
+            .padding(.horizontal, 28)
+            .padding(.vertical, 22)
+            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
+        }
+        .allowsHitTesting(true)
     }
 
     private var emptyState: some View {

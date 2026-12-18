@@ -7,7 +7,7 @@ import UniformTypeIdentifiers
 @MainActor @Observable
 final class PageEntry: Identifiable {
     let id = UUID()
-    let page: PDFPage
+    var page: PDFPage
     /// 회전 등으로 썸네일을 다시 그려야 할 때 증가한다.
     var revision = 0
     /// 왼쪽 목록에 그려 둔 썸네일. 이미지 저장 선택 창에서 그대로 쓴다.
@@ -30,6 +30,8 @@ enum PageEdit {
     case insert(entries: [PageEntry], at: Int)
     case remove(entries: [PageEntry], at: Int)
     case rotate(entry: PageEntry, degrees: Int)
+    /// 기울기를 맞춘 페이지로 바꾼다. 실행 취소하면 원래 페이지로 되돌린다.
+    case replacePage(entry: PageEntry, from: PDFPage, to: PDFPage)
     /// `from` 위치의 페이지를 `to`(이동 후 최종 인덱스)로 옮긴다.
     case move(entry: PageEntry, from: Int, to: Int)
     /// 페이지 순서를 통째로 바꾼다. 여러 장을 함께 옮길 때 쓴다.
@@ -48,6 +50,7 @@ enum PageEdit {
         case let .insert(entries, at): return .remove(entries: entries, at: at)
         case let .remove(entries, at): return .insert(entries: entries, at: at)
         case let .rotate(entry, degrees): return .rotate(entry: entry, degrees: -degrees)
+        case let .replacePage(entry, from, to): return .replacePage(entry: entry, from: to, to: from)
         case let .move(entry, from, to): return .move(entry: entry, from: to, to: from)
         case let .reorder(from, to): return .reorder(from: to, to: from)
         case let .addAnnotation(a, entry): return .removeAnnotation(annotation: a, entry: entry)
@@ -114,6 +117,10 @@ final class PDFEditorModel {
     private(set) var scaleFactor: CGFloat = 1
     /// 창 너비에 맞춰 자동으로 채우는 보기 중인가 (기본값)
     private(set) var isFitToWindow = true
+    /// 글자 기울기를 맞추는 중인가. 그동안 같은 버튼을 다시 누르지 못하게 한다.
+    private(set) var isStraightening = false
+    /// 기울기를 맞추는 동안 화면에 보여줄 문구.
+    private(set) var straighteningLabel = "기울기를 맞추는 중…"
 
     private(set) var undoStack: [EditRecord] = []
     private(set) var redoStack: [EditRecord] = []
@@ -667,6 +674,17 @@ final class PDFEditorModel {
             entry.revision += 1
             focus = entry
 
+        case let .replacePage(entry, from, to):
+            let index = document.index(for: from)
+            if index != NSNotFound {
+                document.removePage(at: index)
+                document.insert(to, at: index)
+                entry.page = to
+                entry.revision += 1
+                entry.thumbnail = nil
+                focus = entry
+            }
+
         case let .move(entry, from, to):
             document.removePage(at: from)
             document.insert(entry.page, at: to)
@@ -847,6 +865,94 @@ final class PDFEditorModel {
     /// 현재 보고 있는(선택된) 페이지를 90° 회전 (기본: 오른쪽). 썸네일에서 여러 장을 골랐으면 그 페이지들을 돌린다.
     func rotateCurrentPage(left: Bool = false) {
         rotate(selectedEntries, left: left)
+    }
+
+    /// 선택한 페이지에서 글자를 찾고, 기울어져 있으면 수평이 되게 돌린다.
+    func straightenSelectedPages() {
+        if document == nil || isStraightening { return }
+        let targets = selectedEntries
+        if targets.isEmpty { return }
+        straighteningLabel = progressLabel(done: 1, total: targets.count)
+        isStraightening = true
+        Task { @MainActor in
+            // 인디케이터가 먼저 그려진 뒤에 무거운 작업을 시작한다.
+            try? await Task.sleep(for: .milliseconds(80))
+            await straighten(targets)
+            isStraightening = false
+        }
+    }
+
+    private func progressLabel(done: Int, total: Int) -> String {
+        if total > 1 {
+            return "기울기를 맞추는 중… (\(done)/\(total))"
+        }
+        return "기울기를 맞추는 중…"
+    }
+
+    private func straighten(_ targets: [PageEntry]) async {
+        let scale: CGFloat = 2
+        var edits: [PageEdit] = []
+        var noText = 0
+        var alreadyLevel = 0
+        var tooTilted = 0
+        var failed = 0
+
+        for (index, entry) in targets.enumerated() {
+            straighteningLabel = progressLabel(done: index + 1, total: targets.count)
+            await Task.yield()
+            if entries.contains(where: { $0 === entry }),
+               let image = PageDeskew.render(entry.page, scale: scale) {
+                let hasTextLayer = entry.page.numberOfCharacters > 0
+                let outcome = await Task.detached(priority: .userInitiated) {
+                    PageDeskew.analyze(image, hasTextLayer: hasTextLayer)
+                }.value
+                switch outcome {
+                case .noText:
+                    noText += 1
+                case .alreadyLevel:
+                    alreadyLevel += 1
+                case .tooTilted:
+                    tooTilted += 1
+                case .failed:
+                    failed += 1
+                case .deskewed(let corrected):
+                    if let page = PageDeskew.page(from: corrected, scale: scale) {
+                        edits.append(.replacePage(entry: entry, from: entry.page, to: page))
+                    }
+                    else {
+                        failed += 1
+                    }
+                }
+            }
+            else {
+                failed += 1
+            }
+        }
+
+        if edits.count == 1 {
+            perform(edits[0])
+        }
+        else if edits.count > 1 {
+            perform(.batch(edits))
+        }
+
+        if edits.isEmpty {
+            if noText == targets.count {
+                showError("글자를 찾지 못해 기울기를 맞출 수 없습니다.")
+            }
+            else if tooTilted > 0 && alreadyLevel + noText + failed == 0 {
+                showError("기울기가 너무 커서 이 기능으로는 맞출 수 없습니다. 90° 회전을 사용해 주세요.")
+            }
+            else if alreadyLevel > 0 && noText + tooTilted + failed == 0 {
+                showError("글자가 이미 수평입니다.")
+            }
+            else {
+                showError("기울기를 맞추지 못했습니다.")
+            }
+        }
+        else if noText + tooTilted + failed > 0 {
+            showError("일부 페이지는 글자가 없거나 기울기를 맞추지 못했습니다.")
+        }
     }
 
     // MARK: - 텍스트 / 손글씨 주석
