@@ -115,10 +115,10 @@ struct DetailToolbar: View {
             iconButton("scribble", help: "손글씨: 마우스로 드래그해서 그립니다", isOn: model.tool == .draw) {
                 model.toggleTool(.draw)
             }
-            iconButton("highlighter", help: "형광펜: 글자 위를 드래그합니다. 이미 선택한 글자에도 바로 칠합니다", isOn: model.tool == .highlight) {
+            iconButton("highlighter", help: "형광펜: 드래그하면 시작점과 끝점을 잇는 직선으로 칠합니다", isOn: model.tool == .highlight) {
                 model.toggleTool(.highlight)
             }
-            iconButton("underline", help: "밑줄: 글자 위를 드래그합니다. 이미 선택한 글자에도 바로 긋습니다", isOn: model.tool == .underline) {
+            iconButton("underline", help: "밑줄: 드래그하면 시작점과 끝점을 잇는 직선으로 긋습니다", isOn: model.tool == .underline) {
                 model.toggleTool(.underline)
             }
             iconButton("note.text", help: "메모: 클릭한 위치에 메모를 넣습니다", isOn: model.tool == .note) {
