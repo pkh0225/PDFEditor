@@ -115,6 +115,21 @@ struct DetailToolbar: View {
             iconButton("scribble", help: "손글씨: 마우스로 드래그해서 그립니다", isOn: model.tool == .draw) {
                 model.toggleTool(.draw)
             }
+            iconButton("line.diagonal", help: "직선: 드래그하면 시작점과 끝점을 잇는 선을 긋습니다", isOn: model.tool == .line) {
+                model.toggleTool(.line)
+            }
+            iconButton("arrow.up.right", help: "화살표: 드래그하면 끝점에 화살촉이 있는 직선을 긋습니다. 안쪽 색은 색 단추의 채우기에서 고릅니다", isOn: model.tool == .arrow) {
+                model.toggleTool(.arrow)
+            }
+            iconButton("rectangle", help: "사각형: 드래그한 두 점을 대각선으로 하는 사각형을 그립니다. 안쪽 색은 색 단추의 채우기에서 고릅니다", isOn: model.tool == .rectangle) {
+                model.toggleTool(.rectangle)
+            }
+            iconButton("circle", help: "원: 드래그한 크기의 원을 그립니다. 안쪽 색은 색 단추의 채우기에서 고릅니다", isOn: model.tool == .circle) {
+                model.toggleTool(.circle)
+            }
+            iconButton("oval", help: "타원: 드래그한 두 점을 대각선으로 하는 타원을 그립니다. 안쪽 색은 색 단추의 채우기에서 고릅니다", isOn: model.tool == .ellipse) {
+                model.toggleTool(.ellipse)
+            }
             iconButton("highlighter", help: "형광펜: 드래그하면 시작점과 끝점을 잇는 직선으로 칠합니다", isOn: model.tool == .highlight) {
                 model.toggleTool(.highlight)
             }
@@ -233,15 +248,28 @@ private struct StylePopover: View {
             Divider()
 
             section(
-                title: "손글씨", sizeTitle: "선 굵기 (pt)",
+                title: "손글씨 / 도형", sizeTitle: "선 굵기 (pt)",
                 color: model.inkColor, size: model.inkWidth, sizes: AnnotationFactory.inkWidths,
                 target: .ink)
+
+            VStack(alignment: .leading, spacing: 8) {
+                Text("채우기 (사각형·원·타원·화살표)").font(.caption).foregroundStyle(.secondary)
+                HStack(spacing: 8) {
+                    fillNone
+                    Text("없음").font(.caption).foregroundStyle(.secondary)
+                }
+                LazyVGrid(columns: swatchColumns, alignment: .leading, spacing: 8) {
+                    ForEach(AnnotationFactory.palette.indices, id: \.self) { index in
+                        fillSwatch(AnnotationFactory.palette[index])
+                    }
+                }
+            }
 
             Divider()
 
             VStack(alignment: .leading, spacing: 8) {
                 Text("형광펜 / 밑줄 / 메모").font(.subheadline.weight(.semibold))
-                HStack(spacing: 8) {
+                LazyVGrid(columns: swatchColumns, alignment: .leading, spacing: 8) {
                     ForEach(AnnotationFactory.palette.indices, id: \.self) { index in
                         swatch(AnnotationFactory.palette[index], selected: model.markupColor, target: .markup)
                     }
@@ -249,7 +277,7 @@ private struct StylePopover: View {
             }
         }
         .padding(16)
-        .frame(width: 290)
+        .frame(width: 320)
     }
 
     private func section(
@@ -259,7 +287,7 @@ private struct StylePopover: View {
         VStack(alignment: .leading, spacing: 8) {
             Text(title).font(.subheadline.weight(.semibold))
 
-            HStack(spacing: 8) {
+            LazyVGrid(columns: swatchColumns, alignment: .leading, spacing: 8) {
                 ForEach(AnnotationFactory.palette.indices, id: \.self) { index in
                     swatch(AnnotationFactory.palette[index], selected: color, target: target)
                 }
@@ -277,6 +305,10 @@ private struct StylePopover: View {
             .pickerStyle(.segmented)
             .labelsHidden()
         }
+    }
+
+    private var swatchColumns: [GridItem] {
+        Array(repeating: GridItem(.fixed(28), spacing: 6), count: AnnotationFactory.paletteColumns)
     }
 
     private func swatch(_ item: (name: String, color: NSColor), selected: NSColor, target: StyleTarget) -> some View {
@@ -297,5 +329,67 @@ private struct StylePopover: View {
         }
         .buttonStyle(.plain)
         .help(item.name)
+    }
+
+    private var fillNone: some View {
+        let chosen = model.shapeFillColor == nil
+        return Button {
+            model.setShapeFill(nil)
+        } label: {
+            FillNoneMark()
+                .frame(width: 22, height: 22)
+                .overlay(
+                    Circle()
+                        .stroke(Color.accentColor, lineWidth: 2)
+                        .padding(-3)
+                        .opacity(chosen ? 1 : 0)
+                )
+        }
+        .buttonStyle(.plain)
+        .help("채우지 않음")
+    }
+
+    private func fillSwatch(_ item: (name: String, color: NSColor)) -> some View {
+        let isSelected = AnnotationFactory.isSame(item.color, model.shapeFillColor)
+        return Button {
+            model.setShapeFill(item.color)
+        } label: {
+            Circle()
+                .fill(Color(nsColor: item.color))
+                .frame(width: 22, height: 22)
+                .overlay(Circle().stroke(Color.secondary.opacity(0.5), lineWidth: 0.5))
+                .overlay(
+                    Circle()
+                        .stroke(Color.accentColor, lineWidth: 2)
+                        .padding(-3)
+                        .opacity(isSelected ? 1 : 0)
+                )
+        }
+        .buttonStyle(.plain)
+        .help(item.name)
+    }
+}
+
+/// 채우기 없음. 흰색 견본과 헷갈리지 않게 회색 체크무늬로 표시한다.
+private struct FillNoneMark: View {
+    var body: some View {
+        Canvas { context, size in
+            let cell: CGFloat = 4
+            let columns = Int(ceil(size.width / cell))
+            let rows = Int(ceil(size.height / cell))
+            for row in 0..<rows {
+                for column in 0..<columns {
+                    let dark = (row + column).isMultiple(of: 2)
+                    let rect = CGRect(
+                        x: CGFloat(column) * cell, y: CGFloat(row) * cell,
+                        width: cell, height: cell)
+                    context.fill(
+                        Path(rect),
+                        with: .color(dark ? Color(white: 0.62) : Color(white: 0.88)))
+                }
+            }
+        }
+        .clipShape(Circle())
+        .overlay(Circle().stroke(Color.secondary.opacity(0.7), lineWidth: 0.8))
     }
 }

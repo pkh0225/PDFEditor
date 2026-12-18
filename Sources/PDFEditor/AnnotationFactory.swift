@@ -7,11 +7,22 @@ struct AnnotationSnapshot {
     var contents: String?
     /// 텍스트는 글자색, 손글씨는 선 색
     var color: NSColor?
+    /// 사각형·화살표 안쪽 색. nil이면 채우지 않는다.
+    var fill: NSColor?
     /// 텍스트는 글자 크기(pt), 손글씨는 선 굵기(pt)
     var size: CGFloat?
     /// 이미지 주석의 회전(라디안)과 회전 전 크기
     var rotation: CGFloat?
     var imageSize: CGSize?
+}
+
+/// 드래그 시작점과 끝점으로 그리는 도형.
+enum DrawnShape {
+    case line
+    case arrow
+    case rectangle
+    case circle
+    case ellipse
 }
 
 /// 색/크기 설정 대상
@@ -30,7 +41,8 @@ enum AnnotationFactory {
     /// 색상 목록의 "빨강"과 같은 색
     static let defaultMarkupColor = NSColor(calibratedRed: 0.90, green: 0.15, blue: 0.15, alpha: 1)
 
-    /// 선택 가능한 색상 (이름, 색)
+    /// 선택 가능한 색상 (이름, 색). 한 줄에 `paletteColumns`개씩 놓는다.
+    static let paletteColumns = 8
     static let palette: [(name: String, color: NSColor)] = [
         ("검정", NSColor(calibratedWhite: 0, alpha: 1)),
         ("회색", NSColor(calibratedWhite: 0.5, alpha: 1)),
@@ -40,7 +52,20 @@ enum AnnotationFactory {
         ("파랑", NSColor(calibratedRed: 0.10, green: 0.25, blue: 0.85, alpha: 1)),
         ("보라", NSColor(calibratedRed: 0.55, green: 0.25, blue: 0.80, alpha: 1)),
         ("분홍", NSColor(calibratedRed: 0.95, green: 0.35, blue: 0.65, alpha: 1)),
+        ("흰색", NSColor(calibratedWhite: 1, alpha: 1)),
+        ("노랑", NSColor(calibratedRed: 0.98, green: 0.82, blue: 0.12, alpha: 1)),
+        ("하늘", NSColor(calibratedRed: 0.20, green: 0.62, blue: 0.92, alpha: 1)),
+        ("갈색", NSColor(calibratedRed: 0.55, green: 0.35, blue: 0.18, alpha: 1)),
+        ("남색", NSColor(calibratedRed: 0.12, green: 0.22, blue: 0.48, alpha: 1)),
+        ("연두", NSColor(calibratedRed: 0.55, green: 0.78, blue: 0.18, alpha: 1)),
+        ("청록", NSColor(calibratedRed: 0.10, green: 0.62, blue: 0.58, alpha: 1)),
+        ("자주", NSColor(calibratedRed: 0.62, green: 0.16, blue: 0.38, alpha: 1)),
     ]
+
+    /// 색 견본을 여러 줄로 놓을 때 필요한 줄 수.
+    static var paletteRows: Int {
+        (palette.count + paletteColumns - 1) / paletteColumns
+    }
 
     static let textSizes: [CGFloat] = [10, 12, 14, 16, 20, 24, 32, 48]
     static let inkWidths: [CGFloat] = [1, 2.5, 4, 6, 9, 14]
@@ -108,23 +133,142 @@ enum AnnotationFactory {
         for point in points.dropFirst() {
             path.line(to: point)
         }
+        return makeInk(paths: [path], color: color, width: width)
+    }
 
-        let bounds = path.bounds.insetBy(dx: -inkPadding, dy: -inkPadding)
-
-        // Ink 경로는 주석 영역의 원점 기준 상대 좌표로 넣어야 한다.
-        let relative = NSBezierPath()
-        relative.lineCapStyle = .round
-        relative.lineJoinStyle = .round
-        relative.append(path)
-        relative.transform(using: AffineTransform(translationByX: -bounds.minX, byY: -bounds.minY))
+    /// 여러 선을 한 손글씨 주석으로 만든다. 경로는 페이지 좌표다.
+    static func makeInk(paths: [NSBezierPath], color: NSColor, width: CGFloat) -> PDFAnnotation {
+        var bounds = CGRect.null
+        for path in paths {
+            bounds = bounds.union(path.bounds)
+        }
+        bounds = bounds.insetBy(dx: -inkPadding, dy: -inkPadding)
 
         let annotation = PDFAnnotation(bounds: bounds, forType: .ink, withProperties: nil)
         annotation.color = color
         let border = PDFBorder()
         border.lineWidth = width
         annotation.border = border
-        annotation.add(relative)
+        // Ink 경로는 주석 영역 원점 기준 상대 좌표로 넣어야 한다.
+        for path in paths {
+            let relative = NSBezierPath()
+            relative.lineCapStyle = path.lineCapStyle
+            relative.lineJoinStyle = path.lineJoinStyle
+            relative.append(path)
+            relative.transform(using: AffineTransform(translationByX: -bounds.minX, byY: -bounds.minY))
+            annotation.add(relative)
+        }
         return annotation
+    }
+
+    /// 시작점과 끝점으로 직선, 화살표, 사각형을 만든다. 너무 짧으면 nil.
+    /// `fill`은 사각형 안과 화살촉 안쪽이다. nil이면 테두리만 그린다.
+    static func makeShape(
+        _ shape: DrawnShape, from start: CGPoint, to end: CGPoint,
+        color: NSColor, width: CGFloat, fill: NSColor?
+    ) -> PDFAnnotation? {
+        switch shape {
+        case .line:
+            if hypot(end.x - start.x, end.y - start.y) < 4 { return nil }
+            return makeInk(paths: [linePath(from: start, to: end)], color: color, width: width)
+        case .arrow:
+            return makeArrow(from: start, to: end, color: color, width: width, fill: fill)
+        case .rectangle:
+            return makeRectangle(from: start, to: end, color: color, width: width, fill: fill)
+        case .circle:
+            return makeOval(from: start, to: end, color: color, width: width, fill: fill, square: true)
+        case .ellipse:
+            return makeOval(from: start, to: end, color: color, width: width, fill: fill, square: false)
+        }
+    }
+
+    private static func makeRectangle(
+        from start: CGPoint, to end: CGPoint, color: NSColor, width: CGFloat, fill: NSColor?
+    ) -> PDFAnnotation? {
+        let rect = CGRect(
+            x: min(start.x, end.x), y: min(start.y, end.y),
+            width: abs(end.x - start.x), height: abs(end.y - start.y))
+        if rect.width < 2 && rect.height < 2 { return nil }
+        let annotation = PDFAnnotation(bounds: rect, forType: .square, withProperties: nil)
+        annotation.color = color
+        annotation.interiorColor = fill
+        let border = PDFBorder()
+        border.lineWidth = width
+        annotation.border = border
+        return annotation
+    }
+
+    /// 두 점을 대각선으로 하는 타원. `square`이면 긴 쪽에 맞춰 원으로 만든다.
+    private static func makeOval(
+        from start: CGPoint, to end: CGPoint, color: NSColor, width: CGFloat, fill: NSColor?, square: Bool
+    ) -> PDFAnnotation? {
+        var corner = end
+        if square {
+            let dx = end.x - start.x
+            let dy = end.y - start.y
+            let side = max(abs(dx), abs(dy))
+            corner = CGPoint(
+                x: start.x + (dx < 0 ? -side : side),
+                y: start.y + (dy < 0 ? -side : side))
+        }
+        let rect = CGRect(
+            x: min(start.x, corner.x), y: min(start.y, corner.y),
+            width: abs(corner.x - start.x), height: abs(corner.y - start.y))
+        if rect.width < 2 && rect.height < 2 { return nil }
+        let annotation = PDFAnnotation(bounds: rect, forType: .circle, withProperties: nil)
+        annotation.color = color
+        annotation.interiorColor = fill
+        let border = PDFBorder()
+        border.lineWidth = width
+        annotation.border = border
+        return annotation
+    }
+
+    private static func makeArrow(
+        from start: CGPoint, to end: CGPoint, color: NSColor, width: CGFloat, fill: NSColor?
+    ) -> PDFAnnotation? {
+        if arrowGeometry(from: start, to: end, width: width) == nil { return nil }
+        // 굵은 촉도 잘리지 않게 끝점 주변을 넉넉히 감싼다.
+        let pad = max(width * 6, 36)
+        var bounds = CGRect(x: min(start.x, end.x), y: min(start.y, end.y), width: abs(end.x - start.x), height: abs(end.y - start.y))
+        bounds = bounds.insetBy(dx: -pad, dy: -pad)
+        let annotation = ShapeAnnotation(
+            bounds: bounds,
+            localStart: CGPoint(x: start.x - bounds.minX, y: start.y - bounds.minY),
+            localEnd: CGPoint(x: end.x - bounds.minX, y: end.y - bounds.minY))
+        annotation.color = color
+        annotation.interiorColor = fill
+        let border = PDFBorder()
+        border.lineWidth = width
+        annotation.border = border
+        return annotation
+    }
+
+    private static func linePath(from start: CGPoint, to end: CGPoint) -> NSBezierPath {
+        let path = NSBezierPath()
+        path.lineCapStyle = .round
+        path.move(to: start)
+        path.line(to: end)
+        return path
+    }
+
+    /// 끝점에 세모 촉이 달린 화살표. 자루는 촉의 밑변에서 끝난다.
+    fileprivate static func arrowGeometry(from start: CGPoint, to end: CGPoint, width: CGFloat) -> ArrowGeometry? {
+        let dx = end.x - start.x
+        let dy = end.y - start.y
+        let length = hypot(dx, dy)
+        if length < 4 { return nil }
+        let ux = dx / length
+        let uy = dy / length
+        let head = min(max(width * 4.5, 14), length * 0.5)
+        let wing = head * 0.5
+        let base = CGPoint(x: end.x - ux * head, y: end.y - uy * head)
+        return ArrowGeometry(
+            start: start,
+            base: base,
+            tip: end,
+            left: CGPoint(x: base.x - uy * wing, y: base.y + ux * wing),
+            right: CGPoint(x: base.x + uy * wing, y: base.y - ux * wing))
     }
 
     // MARK: - 형광펜 / 밑줄
@@ -200,8 +344,26 @@ enum AnnotationFactory {
         annotation is ImageStampAnnotation || annotation.type?.contains("Stamp") == true
     }
 
+    static func isSquare(_ annotation: PDFAnnotation) -> Bool {
+        annotation.type?.contains("Square") == true
+    }
+
+    static func isCircle(_ annotation: PDFAnnotation) -> Bool {
+        annotation.type?.contains("Circle") == true
+    }
+
+    static func isArrowShape(_ annotation: PDFAnnotation) -> Bool {
+        annotation is ShapeAnnotation
+    }
+
+    /// 안쪽 색을 가질 수 있는 도형.
+    static func canFill(_ annotation: PDFAnnotation) -> Bool {
+        isSquare(annotation) || isCircle(annotation) || isArrowShape(annotation)
+    }
+
     static func isEditable(_ annotation: PDFAnnotation) -> Bool {
-        isFreeText(annotation) || isInk(annotation) || isMarkup(annotation) || isNote(annotation) || isStamp(annotation)
+        isFreeText(annotation) || isInk(annotation) || isMarkup(annotation)
+            || isNote(annotation) || isStamp(annotation) || canFill(annotation)
     }
 
     /// 형광펜/밑줄은 글자 위치에 붙어 있으므로 드래그로 옮기지 않는다.
@@ -248,6 +410,14 @@ enum AnnotationFactory {
         }
         if isStamp(annotation) {
             return AnnotationSnapshot(bounds: annotation.bounds, contents: nil, color: nil, size: nil)
+        }
+        if canFill(annotation) {
+            return AnnotationSnapshot(
+                bounds: annotation.bounds,
+                contents: nil,
+                color: annotation.color,
+                fill: annotation.interiorColor,
+                size: annotation.border?.lineWidth ?? 1)
         }
         return AnnotationSnapshot(
             bounds: annotation.bounds,
@@ -296,6 +466,18 @@ enum AnnotationFactory {
             return
         }
         if isStamp(annotation) { return }
+        if canFill(annotation) {
+            if let color = snapshot.color, !isSame(color, annotation.color) {
+                annotation.color = color
+            }
+            annotation.interiorColor = snapshot.fill
+            if let size = snapshot.size, annotation.border?.lineWidth != size {
+                let border = PDFBorder()
+                border.lineWidth = size
+                annotation.border = border
+            }
+            return
+        }
         if let color = snapshot.color, !isSame(color, annotation.color) {
             annotation.color = color
         }
@@ -316,6 +498,64 @@ enum AnnotationFactory {
             && abs(a.greenComponent - b.greenComponent) < tolerance
             && abs(a.blueComponent - b.blueComponent) < tolerance
             && abs(a.alphaComponent - b.alphaComponent) < tolerance
+    }
+}
+
+/// 화살표 자루와 세모 촉.
+fileprivate struct ArrowGeometry {
+    var start: CGPoint
+    var base: CGPoint
+    var tip: CGPoint
+    var left: CGPoint
+    var right: CGPoint
+}
+
+/// 안쪽을 칠할 수 있는 화살표. 시작·끝은 주석 영역 원점 기준이라 영역을 옮기면 같이 움직인다.
+final class ShapeAnnotation: PDFAnnotation {
+    var localStart: CGPoint
+    var localEnd: CGPoint
+
+    init(bounds: CGRect, localStart: CGPoint, localEnd: CGPoint) {
+        self.localStart = localStart
+        self.localEnd = localEnd
+        super.init(bounds: bounds, forType: .line, withProperties: nil)
+    }
+
+    required init?(coder: NSCoder) {
+        localStart = .zero
+        localEnd = .zero
+        super.init(coder: coder)
+    }
+
+    override func draw(with box: PDFDisplayBox, in context: CGContext) {
+        let start = CGPoint(x: bounds.minX + localStart.x, y: bounds.minY + localStart.y)
+        let end = CGPoint(x: bounds.minX + localEnd.x, y: bounds.minY + localEnd.y)
+        let width = max(border?.lineWidth ?? 1, 0.5)
+        if let geometry = AnnotationFactory.arrowGeometry(from: start, to: end, width: width) {
+            context.saveGState()
+            context.setLineWidth(width)
+            context.setLineCap(.round)
+            context.setLineJoin(.miter)
+            context.setStrokeColor(color.cgColor)
+            context.beginPath()
+            context.move(to: geometry.start)
+            context.addLine(to: geometry.base)
+            context.strokePath()
+
+            context.beginPath()
+            context.move(to: geometry.left)
+            context.addLine(to: geometry.tip)
+            context.addLine(to: geometry.right)
+            context.closePath()
+            if let fill = interiorColor?.cgColor {
+                context.setFillColor(fill)
+                context.drawPath(using: .fillStroke)
+            }
+            else {
+                context.strokePath()
+            }
+            context.restoreGState()
+        }
     }
 }
 
