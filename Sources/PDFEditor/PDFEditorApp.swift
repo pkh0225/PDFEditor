@@ -29,6 +29,22 @@ struct PDFEditorApp: App {
                 Button("페이지를 이미지로 저장…") { model.exportPagesAsImages() }
                     .keyboardShortcut("e", modifiers: [.command, .shift])
                     .disabled(model.document == nil)
+                Button("선택한 페이지를 PDF로 저장…") { model.exportPagesAsPDF() }
+                    .keyboardShortcut("e")
+                    .disabled(model.document == nil)
+            }
+            CommandGroup(after: .pasteboard) {
+                Button("텍스트 복사") { model.copySelectedText() }
+                    .disabled(model.document == nil)
+                Button("찾기…") { model.presentFind() }
+                    .keyboardShortcut("f")
+                    .disabled(model.document == nil)
+                Button("다음 찾기") { model.findNext() }
+                    .keyboardShortcut("g")
+                    .disabled(model.document == nil)
+                Button("이전 찾기") { model.findPrevious() }
+                    .keyboardShortcut("g", modifiers: [.command, .shift])
+                    .disabled(model.document == nil)
             }
             CommandGroup(replacing: .printItem) {
                 Button("인쇄…") { model.printDocument() }

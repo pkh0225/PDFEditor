@@ -10,24 +10,36 @@ struct DetailToolbar: View {
     @State private var showStylePopover = false
 
     var body: some View {
-        HStack(spacing: 14) {
-            Spacer(minLength: 0)
-            pageControls
-            separator
-            zoomControls
-            separator
-            viewControls
-            separator
-            toolControls
-            separator
-            historyControls
-            Spacer(minLength: 0)
-            // 맨 오른쪽 끝: 인쇄
-            iconButton("printer", help: "인쇄 (⌘P)") { model.printDocument() }
+        VStack(spacing: 0) {
+            HStack(spacing: 14) {
+                Spacer(minLength: 0)
+                pageControls
+                separator
+                zoomControls
+                separator
+                viewControls
+                separator
+                historyControls
+                Spacer(minLength: 0)
+                iconButton("printer", help: "인쇄 (⌘P)") { model.printDocument() }
+            }
+            .padding(.horizontal, 12)
+            .frame(maxWidth: .infinity)
+            .frame(height: 40)
+
+            Divider()
+
+            HStack(spacing: 6) {
+                toolControls
+                Spacer(minLength: 8)
+                iconButton("magnifyingglass", help: "찾기 (⌘F)", isOn: model.isFindPresented) {
+                    model.toggleFind()
+                }
+            }
+            .padding(.horizontal, 12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(height: 36)
         }
-        .padding(.horizontal, 12)
-        .frame(maxWidth: .infinity)
-        .frame(height: 40)
         .background(.bar)
     }
 
@@ -100,11 +112,44 @@ struct DetailToolbar: View {
             iconButton("textformat.size", help: "텍스트 추가: 클릭한 위치에 글자를 넣습니다", isOn: model.tool == .text) {
                 model.toggleTool(.text)
             }
-            iconButton("signature", help: "손글씨: 마우스로 드래그해서 그립니다", isOn: model.tool == .draw) {
+            iconButton("scribble", help: "손글씨: 마우스로 드래그해서 그립니다", isOn: model.tool == .draw) {
                 model.toggleTool(.draw)
+            }
+            iconButton("highlighter", help: "형광펜: 글자 위를 드래그합니다. 이미 선택한 글자에도 바로 칠합니다", isOn: model.tool == .highlight) {
+                model.toggleTool(.highlight)
+            }
+            iconButton("underline", help: "밑줄: 글자 위를 드래그합니다. 이미 선택한 글자에도 바로 긋습니다", isOn: model.tool == .underline) {
+                model.toggleTool(.underline)
+            }
+            iconButton("note.text", help: "메모: 클릭한 위치에 메모를 넣습니다", isOn: model.tool == .note) {
+                model.toggleTool(.note)
+            }
+            signatureMenu
+            iconButton("photo", help: "이미지: 페이지를 한 번 클릭해 올립니다. 모서리로 크기, 위 손잡이로 회전", isOn: model.tool == .image) {
+                model.beginImageStamp()
             }
             styleButton
         }
+    }
+
+    private var signatureMenu: some View {
+        Menu {
+            Button("서명 넣기") { model.armSignature(redraw: false) }
+            Button("서명 새로 만들기…") { model.armSignature(redraw: true) }
+            Button("이미지로 서명 만들기…") { model.armSignature(redraw: true, fromImage: true) }
+        } label: {
+            Image(systemName: "signature")
+                .font(.system(size: 14, weight: .regular))
+                .frame(width: 28, height: 26)
+                .background(
+                    RoundedRectangle(cornerRadius: 6)
+                        .fill(model.tool == .signature ? Color.accentColor.opacity(0.28) : Color.clear)
+                )
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help("서명: 페이지를 한 번 클릭해 넣습니다. 없으면 먼저 그립니다")
     }
 
     // MARK: - 색 / 크기 (새로 만들 때의 기본값)
@@ -123,7 +168,7 @@ struct DetailToolbar: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .help("새로 만들 텍스트/손글씨의 기본 색과 크기 (이미 만든 주석은 더블클릭해서 수정)")
+        .help("새로 만들 텍스트/손글씨/형광펜의 기본 색과 크기 (이미 만든 주석은 더블클릭해서 수정)")
         .popover(isPresented: $showStylePopover, arrowEdge: .bottom) {
             StylePopover(model: model)
         }
@@ -175,7 +220,7 @@ private struct StylePopover: View {
         VStack(alignment: .leading, spacing: 14) {
             Text("새로 만들 때의 기본값")
                 .font(.headline)
-            Text("이미 만든 텍스트/손글씨는 바뀌지 않습니다. 기존 주석은 더블클릭해서 수정하세요.")
+            Text("이미 만든 주석은 바뀌지 않습니다. 기존 주석은 더블클릭해서 수정하세요.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -191,6 +236,17 @@ private struct StylePopover: View {
                 title: "손글씨", sizeTitle: "선 굵기 (pt)",
                 color: model.inkColor, size: model.inkWidth, sizes: AnnotationFactory.inkWidths,
                 target: .ink)
+
+            Divider()
+
+            VStack(alignment: .leading, spacing: 8) {
+                Text("형광펜 / 밑줄 / 메모").font(.subheadline.weight(.semibold))
+                HStack(spacing: 8) {
+                    ForEach(AnnotationFactory.palette.indices, id: \.self) { index in
+                        swatch(AnnotationFactory.palette[index], selected: model.markupColor, target: .markup)
+                    }
+                }
+            }
         }
         .padding(16)
         .frame(width: 290)

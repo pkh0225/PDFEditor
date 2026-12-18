@@ -1,6 +1,18 @@
 import PDFKit
 import SwiftUI
 
+extension View {
+    /// macOS가 우클릭 메뉴 맨 위에 붙이는 글자 색 선택. PDF 내용과는 연결되지 않는다.
+    @ViewBuilder
+    func hideSystemTextFormattingMenu() -> some View {
+        if #available(macOS 26.0, *) {
+            self.textInputFormattingControlVisibility(.hidden, for: .contextMenu)
+        } else {
+            self
+        }
+    }
+}
+
 /// 모델이 소유한 PDFView를 SwiftUI에 올린다.
 struct PDFKitView: NSViewRepresentable {
     let pdfView: PDFView
@@ -24,7 +36,10 @@ struct ContentView: View {
 
                     VStack(spacing: 0) {
                         DetailToolbar(model: model)
-                        Divider()
+                        if model.isFindPresented {
+                            FindBar(model: model)
+                            Divider()
+                        }
                         PDFKitView(pdfView: model.pdfView)
                     }
                     .frame(minWidth: 480)
@@ -57,6 +72,12 @@ struct ContentView: View {
                 }
                 .disabled(model.document == nil)
                 .help("선택한 페이지를 이미지로 저장 (⇧⌘E)")
+
+                Button { model.exportPagesAsPDF() } label: {
+                    Label("PDF로 저장", systemImage: "doc.on.doc")
+                }
+                .disabled(model.document == nil)
+                .help("선택한 페이지를 새 PDF로 저장 (⌘E)")
             }
         }
         .dropDestination(for: URL.self) { urls, _ in
@@ -64,6 +85,7 @@ struct ContentView: View {
             model.open(url: url)
             return true
         }
+        .hideSystemTextFormattingMenu()
     }
 
     private var emptyState: some View {
@@ -81,5 +103,94 @@ struct ContentView: View {
             .controlSize(.large)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+/// 본문 검색 칸. ⌘F로 열고, Return은 다음 일치, Esc는 닫기.
+private struct FindBar: View {
+    let model: PDFEditorModel
+    @FocusState private var focused: Bool
+    /// 모델과 왕복하면 입력 중이던 뒷글자가 잘리므로, 칸의 글자는 여기에 둔다.
+    @State private var query = ""
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass")
+                .foregroundStyle(.secondary)
+            HStack(spacing: 4) {
+                TextField("페이지에서 찾기", text: $query)
+                    .textFieldStyle(.plain)
+                    .focused($focused)
+                    .onSubmit { model.findNext() }
+                    .onExitCommand { model.closeFind() }
+                    .onChange(of: query) { _, newValue in
+                        model.updateFindQuery(newValue)
+                    }
+                if !query.isEmpty {
+                    Button {
+                        query = ""
+                        focused = true
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .foregroundStyle(.secondary)
+                    }
+                    .help("검색어 지우기")
+                }
+            }
+            .padding(.horizontal, 6)
+            .padding(.vertical, 3)
+            .background(
+                RoundedRectangle(cornerRadius: 5)
+                    .fill(Color(nsColor: .textBackgroundColor))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 5)
+                    .strokeBorder(Color(nsColor: .separatorColor))
+            )
+            .frame(minWidth: 160)
+
+            Text(status)
+                .font(.caption)
+                .monospacedDigit()
+                .foregroundStyle(.secondary)
+                .frame(width: 64, alignment: .trailing)
+
+            Button { model.findPrevious() } label: {
+                Image(systemName: "chevron.up")
+            }
+            .disabled(model.findMatchCount == 0)
+            .help("이전 찾기 (⇧⌘G)")
+
+            Button { model.findNext() } label: {
+                Image(systemName: "chevron.down")
+            }
+            .disabled(model.findMatchCount == 0)
+            .help("다음 찾기 (⌘G)")
+
+            Button { model.closeFind() } label: {
+                Image(systemName: "xmark")
+            }
+            .help("찾기 닫기")
+        }
+        .buttonStyle(.borderless)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(.bar)
+        .onAppear {
+            query = model.findQuery
+            focused = true
+        }
+        .onChange(of: model.findFocusToken) { _, _ in
+            focused = false
+            Task { @MainActor in
+                focused = true
+            }
+        }
+    }
+
+    private var status: String {
+        if model.findQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return "" }
+        if model.findMatchCount == 0 { return "없음" }
+        return "\(model.findMatchPosition + 1) / \(model.findMatchCount)"
     }
 }
