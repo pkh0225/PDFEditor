@@ -9,6 +9,16 @@ enum EditTool {
     case text
     /// 마우스로 손글씨 그리기
     case draw
+    /// 시작점과 끝점을 잇는 직선
+    case line
+    /// 끝점에 화살촉이 있는 직선
+    case arrow
+    /// 두 점을 대각선으로 하는 사각형
+    case rectangle
+    /// 드래그한 크기의 원
+    case circle
+    /// 두 점을 대각선으로 하는 타원
+    case ellipse
     /// 마우스로 긋고, 시작점과 끝점을 잇는 굵은 직선으로 보정
     case highlight
     /// 마우스로 긋고, 시작점과 끝점을 잇는 얇은 직선으로 보정
@@ -39,11 +49,15 @@ final class AnnotatingPDFView: PDFView {
     var inkWidth = AnnotationFactory.defaultInkWidth
     /// 형광펜/밑줄 색 (모델이 설정)
     var markupColor = AnnotationFactory.defaultMarkupColor
+    /// 사각형·원·타원·화살표 안쪽 색. nil이면 채우지 않는다.
+    var shapeFillColor: NSColor?
 
     var onPlaceText: ((PDFPage, CGPoint) -> Void)?
     var onStroke: ((PDFPage, [CGPoint]) -> Void)?
     /// 시작점과 끝점으로 보정한 형광펜/밑줄. 마지막 값이 밑줄이면 true.
     var onStraightStroke: ((PDFPage, CGPoint, CGPoint, Bool) -> Void)?
+    /// 시작점과 끝점으로 그린 직선, 화살표, 사각형, 원, 타원.
+    var onShape: ((PDFPage, DrawnShape, CGPoint, CGPoint) -> Void)?
     var onPlaceNote: ((PDFPage, CGPoint) -> Void)?
     var onPlaceStamp: ((PDFPage, CGPoint) -> Void)?
     /// 이미지 크기·회전을 확정할 때: (주석, 페이지, 바꾸기 전, 바꾼 뒤)
@@ -66,6 +80,8 @@ final class AnnotatingPDFView: PDFView {
         case move(annotation: PDFAnnotation, originPage: PDFPage, original: CGRect, page: PDFPage, grab: CGPoint)
         /// 형광펜/밑줄: 시작점과 현재 끝점, 미리보기 선
         case markup(page: PDFPage, start: CGPoint, end: CGPoint, preview: PDFAnnotation?)
+        /// 직선/화살표/사각형/원/타원: 시작점과 현재 끝점, 미리보기
+        case shape(page: PDFPage, kind: DrawnShape, start: CGPoint, end: CGPoint, preview: PDFAnnotation?)
         /// 이미지 모서리: 중심을 기준으로 비율을 유지하며 키운다
         case resize(stamp: ImageStampAnnotation, page: PDFPage, center: CGPoint, startSize: CGSize, startDistance: CGFloat)
         /// 이미지 회전 손잡이
@@ -108,7 +124,7 @@ final class AnnotatingPDFView: PDFView {
         guard hit != nil, let event = NSApp.currentEvent, event.type == .leftMouseDown else { return hit }
 
         switch tool {
-        case .text, .draw, .highlight, .underline, .note, .signature, .image:
+        case .text, .draw, .line, .arrow, .rectangle, .circle, .ellipse, .highlight, .underline, .note, .signature, .image:
             return self
         case .select:
             let viewPoint = convert(point, from: superview)
@@ -139,6 +155,11 @@ final class AnnotatingPDFView: PDFView {
         case .highlight, .underline:
             if let (page, point) = pagePoint(for: viewPoint) {
                 drag = .markup(page: page, start: point, end: point, preview: nil)
+            }
+
+        case .line, .arrow, .rectangle, .circle, .ellipse:
+            if let (page, point) = pagePoint(for: viewPoint), let kind = drawnShape {
+                drag = .shape(page: page, kind: kind, start: point, end: point, preview: nil)
             }
 
         case .note:
@@ -249,6 +270,13 @@ final class AnnotatingPDFView: PDFView {
             annotationsChanged(on: page)
             drag = .markup(page: page, start: start, end: end, preview: next)
 
+        case let .shape(page, kind, start, _, preview):
+            let end = convert(viewPoint, to: page)
+            if let preview { page.removeAnnotation(preview) }
+            let next = shapePreview(on: page, kind: kind, from: start, to: end)
+            annotationsChanged(on: page)
+            drag = .shape(page: page, kind: kind, start: start, end: end, preview: next)
+
         case nil:
             super.mouseDragged(with: event)
         }
@@ -286,6 +314,13 @@ final class AnnotatingPDFView: PDFView {
                 annotationsChanged(on: page)
             }
             onStraightStroke?(page, start, end, tool == .underline)
+
+        case let .shape(page, kind, start, end, preview):
+            if let preview {
+                page.removeAnnotation(preview)
+                annotationsChanged(on: page)
+            }
+            onShape?(page, kind, start, end)
 
         case nil:
             super.mouseUp(with: event)
@@ -352,7 +387,8 @@ final class AnnotatingPDFView: PDFView {
         super.resetCursorRects()
         switch tool {
         case .text: addCursorRect(bounds, cursor: .iBeam)
-        case .draw, .highlight, .underline, .note, .signature, .image: addCursorRect(bounds, cursor: .crosshair)
+        case .draw, .line, .arrow, .rectangle, .circle, .ellipse, .highlight, .underline, .note, .signature, .image:
+            addCursorRect(bounds, cursor: .crosshair)
         case .select: break
         }
     }
@@ -466,6 +502,25 @@ final class AnnotatingPDFView: PDFView {
             from: start, to: end, underline: tool == .underline, color: markupColor)
         if let annotation { page.addAnnotation(annotation) }
         return annotation
+    }
+
+    /// 직선, 화살표, 사각형, 원, 타원 미리보기. 너무 짧으면 그리지 않는다.
+    private func shapePreview(on page: PDFPage, kind: DrawnShape, from start: CGPoint, to end: CGPoint) -> PDFAnnotation? {
+        let annotation = AnnotationFactory.makeShape(
+            kind, from: start, to: end, color: inkColor, width: inkWidth, fill: shapeFillColor)
+        if let annotation { page.addAnnotation(annotation) }
+        return annotation
+    }
+
+    private var drawnShape: DrawnShape? {
+        switch tool {
+        case .line: return .line
+        case .arrow: return .arrow
+        case .rectangle: return .rectangle
+        case .circle: return .circle
+        case .ellipse: return .ellipse
+        case .select, .text, .draw, .highlight, .underline, .note, .signature, .image: return nil
+        }
     }
 
     private func pagePoint(for viewPoint: CGPoint) -> (PDFPage, CGPoint)? {

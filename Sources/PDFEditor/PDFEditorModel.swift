@@ -92,6 +92,8 @@ final class PDFEditorModel {
     private(set) var inkColor = AnnotationFactory.defaultInkColor
     private(set) var inkWidth = AnnotationFactory.defaultInkWidth
     private(set) var markupColor = AnnotationFactory.defaultMarkupColor
+    /// 사각형·원·타원·화살표를 새로 그릴 때 안쪽 색. nil이면 테두리만 그린다.
+    private(set) var shapeFillColor: NSColor?
     /// 서명/이미지 도구로 올려 둘 그림
     @ObservationIgnored private var stampImage: NSImage?
     @ObservationIgnored private var stampMaxWidth: CGFloat = 200
@@ -864,7 +866,7 @@ final class PDFEditorModel {
     /// 상단 바 색 버튼에 표시할 색
     var defaultColorForCurrentTool: NSColor {
         switch tool {
-        case .draw: return inkColor
+        case .draw, .line, .arrow, .rectangle, .circle, .ellipse: return inkColor
         case .highlight, .underline, .note: return markupColor
         case .select, .text, .signature, .image: return textColor
         }
@@ -888,6 +890,12 @@ final class PDFEditorModel {
         }
     }
 
+    /// 사각형·원·타원·화살표 안쪽 색. nil이면 채우지 않는다.
+    func setShapeFill(_ color: NSColor?) {
+        shapeFillColor = color
+        pdfView.shapeFillColor = color
+    }
+
     private func entry(for page: PDFPage) -> PageEntry? {
         entries.first { $0.page === page }
     }
@@ -902,8 +910,12 @@ final class PDFEditorModel {
             self.perform(.addAnnotation(annotation: annotation, entry: entry))
         }
         pdfView.markupColor = markupColor
+        pdfView.shapeFillColor = shapeFillColor
         pdfView.onStraightStroke = { [weak self] page, start, end, underline in
             self?.addStraightStroke(on: page, from: start, to: end, underline: underline)
+        }
+        pdfView.onShape = { [weak self] page, kind, start, end in
+            self?.addShape(kind, on: page, from: start, to: end)
         }
         pdfView.onPlaceNote = { [weak self] page, point in
             self?.placeNote(on: page, at: point)
@@ -938,6 +950,8 @@ final class PDFEditorModel {
                 self.editNote(of: annotation, on: page)
             } else if AnnotationFactory.isMarkup(annotation) {
                 self.editMarkupColor(of: annotation, on: page)
+            } else if AnnotationFactory.canFill(annotation) {
+                self.editShapeStyle(of: annotation, on: page)
             } else if AnnotationFactory.isInk(annotation) {
                 self.editInkStyle(of: annotation, on: page)
             }
@@ -1015,11 +1029,40 @@ final class PDFEditorModel {
         pdfView.select(annotation, on: page)
     }
 
+    /// 사각형·원·타원·화살표를 더블클릭했을 때: 테두리, 굵기, 안쪽 색을 수정한다.
+    private func editShapeStyle(of annotation: PDFAnnotation, on page: PDFPage) {
+        let from = AnnotationFactory.snapshot(of: annotation)
+        if let entry = entry(for: page),
+           let result = TextPrompt.runShapeStyle(
+            title: "도형 수정", message: "테두리와 안쪽 색을 수정하세요",
+            initialColor: from.color ?? inkColor,
+            initialWidth: from.size ?? inkWidth,
+            initialFill: from.fill) {
+            var to = from
+            to.color = result.color
+            to.size = result.size
+            to.fill = result.fill
+            let sameStroke = AnnotationFactory.isSame(from.color, to.color) && from.size == to.size
+            if sameStroke && AnnotationFactory.isSame(from.fill, to.fill) { return }
+            perform(.modifyAnnotation(annotation: annotation, entry: entry, from: from, to: to))
+            pdfView.select(annotation, on: page)
+        }
+    }
+
     /// 드래그 시작점과 끝점을 잇는 형광펜 또는 밑줄.
     private func addStraightStroke(on page: PDFPage, from start: CGPoint, to end: CGPoint, underline: Bool) {
         if let entry = entry(for: page),
            let annotation = AnnotationFactory.makeStraightStroke(
             from: start, to: end, underline: underline, color: markupColor) {
+            perform(.addAnnotation(annotation: annotation, entry: entry))
+        }
+    }
+
+    /// 드래그 시작점과 끝점으로 직선, 화살표, 사각형, 원, 타원을 넣는다.
+    private func addShape(_ shape: DrawnShape, on page: PDFPage, from start: CGPoint, to end: CGPoint) {
+        if let entry = entry(for: page),
+           let annotation = AnnotationFactory.makeShape(
+            shape, from: start, to: end, color: inkColor, width: inkWidth, fill: shapeFillColor) {
             perform(.addAnnotation(annotation: annotation, entry: entry))
         }
     }
