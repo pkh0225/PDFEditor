@@ -102,6 +102,10 @@ struct DetailToolbar: View {
             iconButton("rectangle.expand.vertical", help: "창 너비에 맞추기 (기본)", isOn: model.isFitToWindow) { model.fitToWindow() }
             iconButton("rotate.left", help: "현재 페이지를 왼쪽으로 90° 회전") { model.rotateCurrentPage(left: true) }
             iconButton("rotate.right", help: "현재 페이지를 오른쪽으로 90° 회전") { model.rotateCurrentPage() }
+            iconButton("level", help: "기울기 맞추기: 글자가 있는 페이지를 찾아, 기울어져 있으면 수평으로 돌립니다") {
+                model.straightenSelectedPages()
+            }
+            .disabled(model.isStraightening)
         }
     }
 
