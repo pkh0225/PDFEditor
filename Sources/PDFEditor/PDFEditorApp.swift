@@ -32,6 +32,8 @@ struct PDFEditorApp: App {
                 Button("선택한 페이지를 PDF로 저장…") { model.exportPagesAsPDF() }
                     .keyboardShortcut("e")
                     .disabled(model.document == nil)
+                Button("용량 줄여 저장…") { model.saveCompressed() }
+                    .disabled(model.document == nil)
             }
             CommandGroup(after: .pasteboard) {
                 Button("텍스트 복사") { model.copySelectedText() }

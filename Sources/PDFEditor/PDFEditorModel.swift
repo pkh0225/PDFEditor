@@ -1387,17 +1387,20 @@ final class PDFEditorModel {
         alert.addButton(withTitle: "새 이름으로 저장…")
         alert.addButton(withTitle: "원본에 덮어쓰기")
         alert.addButton(withTitle: "취소")
+        let compression = CompressionAccessory()
+        alert.accessoryView = compression
 
         switch alert.runModal() {
-        case .alertFirstButtonReturn: _ = saveAs()
-        case .alertSecondButtonReturn: _ = write(to: fileURL)
+        case .alertFirstButtonReturn: _ = saveAs(compression: compression.strength, asksCompression: false)
+        case .alertSecondButtonReturn: _ = write(to: fileURL, compression: compression.strength)
         default: break
         }
     }
 
     /// 새 이름으로 저장. 저장이 완료되면 true.
+    /// `compression`이 있으면 그 강도로 용량을 줄여 저장한다. `asksCompression`이면 저장 창에서 고르게 한다.
     @discardableResult
-    func saveAs() -> Bool {
+    func saveAs(compression: CompressionStrength? = nil, asksCompression: Bool = true) -> Bool {
         guard document != nil else { return false }
 
         let panel = NSSavePanel()
@@ -1411,14 +1414,118 @@ final class PDFEditorModel {
             panel.nameFieldStringValue = "제목 없음.pdf"
         }
         panel.message = "편집한 PDF를 저장할 이름을 입력하세요"
+        // 앞 창에서 이미 골랐으면 그대로 쓰고, 아니면 저장 창 아래에 선택지를 보여 준다.
+        let accessory = CompressionAccessory()
+        if asksCompression {
+            panel.accessoryView = accessory
+        }
         guard panel.runModal() == .OK, let url = panel.url else { return false }
-        return write(to: url)
+        return write(to: url, compression: asksCompression ? accessory.strength : compression)
     }
 
-    private func write(to url: URL) -> Bool {
-        guard let document, let data = document.dataRepresentation() else {
+    /// 강도를 골라 용량을 줄인 사본을 새 파일로 저장한다. 지금 열린 문서와 원본 파일은 바뀌지 않는다.
+    func saveCompressed() {
+        guard let document else { return }
+        guard let strength = askCompressionStrength() else { return }
+
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [.pdf]
+        panel.canCreateDirectories = true
+        let baseName = fileURL?.deletingPathExtension().lastPathComponent ?? "제목 없음"
+        panel.directoryURL = fileURL?.deletingLastPathComponent()
+            ?? FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
+        panel.nameFieldStringValue = baseName + "_축소.pdf"
+        panel.message = "용량을 줄인 PDF를 저장할 이름을 입력하세요"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+
+        // 줄이기 전 크기는 지금 저장할 때와 같은 방식으로 잰다.
+        guard let original = document.dataRepresentation(),
+              let compressed = PDFCompressor.compressedData(of: document, strength: strength) else {
+            showError("용량을 줄인 PDF를 만들 수 없습니다.")
+            return
+        }
+        // 이미 충분히 압축된 파일은 다시 압축하면 오히려 커질 수 있다. 그럴 때는 줄이지 않은 데이터를 쓴다.
+        let reduced = compressed.count < original.count
+        do {
+            try (reduced ? compressed : original).write(to: url, options: .atomic)
+        }
+        catch {
+            showError("저장하지 못했습니다.\n\(error.localizedDescription)")
+            return
+        }
+
+        let alert = NSAlert()
+        alert.alertStyle = .informational
+        let before = Self.fileSizeText(original.count)
+        if reduced {
+            let after = Self.fileSizeText(compressed.count)
+            let percent = Int((Double(original.count - compressed.count) / Double(original.count) * 100).rounded())
+            alert.messageText = "용량을 줄여 저장했습니다"
+            alert.informativeText = "\(before) → \(after) (\(percent)% 감소)\n“\(url.lastPathComponent)”"
+        } else {
+            alert.messageText = "이 문서는 용량이 줄지 않았습니다"
+            alert.informativeText = "이미 충분히 압축되어 있어 줄이지 않은 채로 저장했습니다. (\(before))\n“\(url.lastPathComponent)”"
+        }
+        alert.addButton(withTitle: "Finder에서 보기")
+        let close = alert.addButton(withTitle: "닫기")
+        close.keyEquivalent = "\u{1b}"
+        if alert.runModal() == .alertFirstButtonReturn {
+            NSWorkspace.shared.activateFileViewerSelecting([url])
+        }
+    }
+
+    /// 강도를 고르는 창. 취소하면 nil.
+    private func askCompressionStrength() -> CompressionStrength? {
+        let alert = NSAlert()
+        alert.messageText = "용량 줄여 저장"
+        alert.informativeText = "사진과 스캔 이미지를 다시 압축합니다. 글자는 그대로 남아 검색할 수 있습니다.\n원본은 바뀌지 않고 새 파일로 저장합니다."
+        alert.addButton(withTitle: "저장…")
+        alert.addButton(withTitle: "취소")
+
+        let popup = NSPopUpButton(frame: NSRect(x: 0, y: 28, width: 280, height: 26), pullsDown: false)
+        for strength in CompressionStrength.allCases {
+            popup.addItem(withTitle: strength.title)
+        }
+        popup.selectItem(at: CompressionStrength.medium.rawValue)
+        let detail = NSTextField(labelWithString: CompressionStrength.medium.detail)
+        detail.frame = NSRect(x: 0, y: 4, width: 280, height: 18)
+        detail.textColor = .secondaryLabelColor
+        detail.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+
+        let accessory = NSView(frame: NSRect(x: 0, y: 0, width: 280, height: 58))
+        accessory.addSubview(popup)
+        accessory.addSubview(detail)
+        alert.accessoryView = accessory
+
+        // 고른 강도에 맞춰 설명 문구를 바꾼다.
+        let observer = StrengthDetailUpdater(popup: popup, detail: detail)
+        popup.target = observer
+        popup.action = #selector(StrengthDetailUpdater.changed(_:))
+
+        let response = alert.runModal()
+        withExtendedLifetime(observer) {}
+        guard response == .alertFirstButtonReturn,
+              let strength = CompressionStrength(rawValue: popup.indexOfSelectedItem) else { return nil }
+        return strength
+    }
+
+    private static func fileSizeText(_ bytes: Int) -> String {
+        ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file)
+    }
+
+    private func write(to url: URL, compression: CompressionStrength? = nil) -> Bool {
+        guard let document, let original = document.dataRepresentation() else {
             showError("PDF 데이터를 만들 수 없습니다.")
             return false
+        }
+        var data = original
+        if let compression {
+            guard let compressed = PDFCompressor.compressedData(of: document, strength: compression) else {
+                showError("용량을 줄인 PDF를 만들 수 없습니다.")
+                return false
+            }
+            // 이미 충분히 압축된 파일은 다시 압축하면 오히려 커질 수 있다.
+            if compressed.count < original.count { data = compressed }
         }
         do {
             try data.write(to: url, options: .atomic)
@@ -1429,7 +1536,27 @@ final class PDFEditorModel {
         fileURL = url
         savedTopID = undoStack.last?.id
         NSDocumentController.shared.noteNewRecentDocumentURL(url)
+        if compression != nil {
+            showCompressionResult(before: original.count, after: data.count, url: url)
+        }
         return true
+    }
+
+    /// 용량을 줄여 저장한 결과를 보여 준다.
+    private func showCompressionResult(before: Int, after: Int, url: URL) {
+        let alert = NSAlert()
+        alert.alertStyle = .informational
+        let beforeText = Self.fileSizeText(before)
+        if after < before {
+            let percent = Int((Double(before - after) / Double(before) * 100).rounded())
+            alert.messageText = "용량을 줄여 저장했습니다"
+            alert.informativeText = "\(beforeText) → \(Self.fileSizeText(after)) (\(percent)% 감소)\n“\(url.lastPathComponent)”"
+        } else {
+            alert.messageText = "이 문서는 용량이 줄지 않았습니다"
+            alert.informativeText = "이미 충분히 압축되어 있어 줄이지 않은 채로 저장했습니다. (\(beforeText))\n“\(url.lastPathComponent)”"
+        }
+        alert.addButton(withTitle: "확인")
+        alert.runModal()
     }
 
     // MARK: - 알림창
@@ -1459,5 +1586,75 @@ final class PDFEditorModel {
         alert.messageText = message
         alert.addButton(withTitle: "확인")
         alert.runModal()
+    }
+}
+
+/// 저장 창과 저장 확인 창 아래에 붙는 "용량 줄이기" 선택지.
+@MainActor
+final class CompressionAccessory: NSView {
+    private let checkbox = NSButton(checkboxWithTitle: "용량 줄이기", target: nil, action: nil)
+    private let popup = NSPopUpButton(frame: .zero, pullsDown: false)
+    private let detail = NSTextField(labelWithString: "")
+
+    /// 체크했으면 고른 강도, 아니면 nil.
+    var strength: CompressionStrength? {
+        guard checkbox.state == .on else { return nil }
+        return CompressionStrength(rawValue: popup.indexOfSelectedItem)
+    }
+
+    init() {
+        super.init(frame: NSRect(x: 0, y: 0, width: 420, height: 52))
+        checkbox.target = self
+        checkbox.action = #selector(changed)
+        for strength in CompressionStrength.allCases {
+            popup.addItem(withTitle: strength.title)
+        }
+        popup.selectItem(at: CompressionStrength.medium.rawValue)
+        popup.target = self
+        popup.action = #selector(changed)
+        detail.textColor = .secondaryLabelColor
+        detail.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+
+        // 저장 창은 선택지를 창 가장자리에 붙여 그리므로 좌우 여백을 직접 준다.
+        let inset: CGFloat = 20
+        checkbox.frame = NSRect(x: inset, y: 28, width: 110, height: 20)
+        popup.frame = NSRect(x: inset + 116, y: 24, width: 120, height: 26)
+        detail.frame = NSRect(x: inset + 2, y: 2, width: 416 - inset, height: 18)
+        addSubview(checkbox)
+        addSubview(popup)
+        addSubview(detail)
+        changed()
+    }
+
+    required init?(coder: NSCoder) {
+        nil
+    }
+
+    /// 체크 여부에 따라 강도 팝업을 켜고 끄며, 고른 강도의 설명을 보여 준다.
+    @objc private func changed() {
+        let on = checkbox.state == .on
+        popup.isEnabled = on
+        if on, let strength {
+            detail.stringValue = strength.detail
+        } else {
+            detail.stringValue = "사진·스캔 이미지를 다시 압축합니다. 글자 검색은 그대로 됩니다."
+        }
+    }
+}
+
+/// 용량 줄이기 강도 팝업에서 고른 항목의 설명을 아래에 보여 준다.
+@MainActor
+private final class StrengthDetailUpdater: NSObject {
+    private let popup: NSPopUpButton
+    private let detail: NSTextField
+
+    init(popup: NSPopUpButton, detail: NSTextField) {
+        self.popup = popup
+        self.detail = detail
+    }
+
+    @objc func changed(_ sender: NSPopUpButton) {
+        guard let strength = CompressionStrength(rawValue: popup.indexOfSelectedItem) else { return }
+        detail.stringValue = strength.detail
     }
 }
