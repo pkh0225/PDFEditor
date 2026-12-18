@@ -32,7 +32,9 @@ struct ContentView: View {
                 // HSplitView: 가운데 구분선을 드래그해 좌우 크기를 조절할 수 있다.
                 HSplitView {
                     ThumbnailSidebar(model: model)
-                        .frame(minWidth: 120, idealWidth: 190, maxWidth: 420)
+                        .frame(minWidth: 120, idealWidth: 180, maxWidth: 420)
+                        // HSplitView는 idealWidth를 따르지 않아 처음 너비를 직접 맞춘다.
+                        .background(InitialSplitWidth(width: 180))
 
                     VStack(spacing: 0) {
                         DetailToolbar(model: model)
@@ -104,6 +106,27 @@ struct ContentView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
+}
+
+/// HSplitView 왼쪽 칸의 처음 너비를 맞춘다. 창이 처음 자리를 잡은 뒤 한 번만 적용한다.
+private struct InitialSplitWidth: NSViewRepresentable {
+    let width: CGFloat
+
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView()
+        Task { @MainActor in
+            // 창이 화면에 올라와 분할 뷰가 크기를 잡은 뒤에 옮긴다.
+            try? await Task.sleep(for: .milliseconds(50))
+            var current: NSView? = view
+            while let node = current, !(node is NSSplitView) {
+                current = node.superview
+            }
+            (current as? NSSplitView)?.setPosition(width, ofDividerAt: 0)
+        }
+        return view
+    }
+
+    func updateNSView(_ nsView: NSView, context: Context) {}
 }
 
 /// 본문 검색 칸. ⌘F로 열고, Return은 다음 일치, Esc는 닫기.
