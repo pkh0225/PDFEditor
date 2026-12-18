@@ -38,6 +38,8 @@ enum PageEdit {
     case modifyAnnotation(annotation: PDFAnnotation, entry: PageEntry, from: AnnotationSnapshot, to: AnnotationSnapshot)
     /// 주석을 다른 페이지로 옮긴다.
     case relocateAnnotation(annotation: PDFAnnotation, from: AnnotationLocation, to: AnnotationLocation)
+    /// 여러 편집을 한 번의 실행 취소로 묶는다. (여러 페이지에 걸친 형광펜 등)
+    case batch([PageEdit])
 
     var inverse: PageEdit {
         switch self {
@@ -49,6 +51,7 @@ enum PageEdit {
         case let .removeAnnotation(a, entry): return .addAnnotation(annotation: a, entry: entry)
         case let .modifyAnnotation(a, entry, from, to): return .modifyAnnotation(annotation: a, entry: entry, from: to, to: from)
         case let .relocateAnnotation(a, from, to): return .relocateAnnotation(annotation: a, from: to, to: from)
+        case let .batch(edits): return .batch(edits.reversed().map(\.inverse))
         }
     }
 }
@@ -78,6 +81,23 @@ final class PDFEditorModel {
     private(set) var textSize = AnnotationFactory.defaultTextSize
     private(set) var inkColor = AnnotationFactory.defaultInkColor
     private(set) var inkWidth = AnnotationFactory.defaultInkWidth
+    private(set) var markupColor = AnnotationFactory.defaultMarkupColor
+    /// 서명/이미지 도구로 올려 둘 그림
+    @ObservationIgnored private var stampImage: NSImage?
+    @ObservationIgnored private var stampMaxWidth: CGFloat = 200
+
+    // MARK: - 찾기
+
+    private(set) var isFindPresented = false
+    private(set) var findQuery = ""
+    /// 찾기 칸에 다시 포커스를 줄 때 증가한다.
+    private(set) var findFocusToken = 0
+    private(set) var findMatchCount = 0
+    /// 0부터 시작하는 현재 일치 위치. 일치가 없으면 0.
+    private(set) var findMatchPosition = 0
+    @ObservationIgnored private var findMatches: [PDFSelection] = []
+    /// 현재 일치를 화면에 보여 준 뒤인가. 입력 중에는 아직 아니다.
+    @ObservationIgnored private var findDidReveal = false
     /// PDFView의 현재 배율 (1.0 = 100%)
     private(set) var scaleFactor: CGFloat = 1
     /// 창 너비에 맞춰 자동으로 채우는 보기 중인가 (기본값)
@@ -419,6 +439,13 @@ final class PDFEditorModel {
         perform(.insert(entries: [PageEntry(page: page)], at: below ? index + 1 : index))
     }
 
+    /// 페이지를 바로 아래에 복제한다. 주석도 함께 복사된다.
+    func duplicate(_ entry: PageEntry) {
+        guard let index = entries.firstIndex(where: { $0 === entry }),
+              let page = entry.page.copy() as? PDFPage else { return }
+        perform(.insert(entries: [PageEntry(page: page)], at: index + 1))
+    }
+
     /// PDF 파일을 읽어 문서로 돌려준다. 열 수 없거나 암호가 걸려 있으면 nil.
     private static func loadPDF(at url: URL) -> PDFDocument? {
         guard let data = try? Data(contentsOf: url), let doc = PDFDocument(data: data) else { return nil }
@@ -447,8 +474,29 @@ final class PDFEditorModel {
     /// 문서·목록에 편집을 실제로 반영하고, 선택/화면을 갱신한다.
     private func apply(_ edit: PageEdit) {
         guard let document else { return }
+        let result = mutate(edit, document: document)
+
+        pdfView.layoutDocumentView()
+        if isFitToWindow {
+            applyFitScale()
+        }
+        if let focus = result.focus {
+            selectedID = focus.id
+            navigate(to: focus)
+        } else if let reveal = result.reveal, !pdfView.visiblePages.contains(reveal.page) {
+            selectedID = reveal.id
+            navigate(to: reveal)
+        }
+    }
+
+    private struct EditFocus {
         var focus: PageEntry?
-        /// 선택/스크롤을 바꾸지 않고, 화면에 안 보일 때만 해당 페이지로 이동할 대상
+        var reveal: PageEntry?
+    }
+
+    /// 편집을 문서에 반영한다. 화면 이동은 `apply`가 한 번만 한다.
+    private func mutate(_ edit: PageEdit, document: PDFDocument) -> EditFocus {
+        var focus: PageEntry?
         var reveal: PageEntry?
 
         switch edit {
@@ -508,19 +556,16 @@ final class PDFEditorModel {
                 pdfView.select(annotation, on: to.entry.page)
             }
             reveal = to.entry
+
+        case let .batch(edits):
+            for edit in edits {
+                let nested = mutate(edit, document: document)
+                if let nestedFocus = nested.focus { focus = nestedFocus }
+                if let nestedReveal = nested.reveal { reveal = nestedReveal }
+            }
         }
 
-        pdfView.layoutDocumentView()
-        if isFitToWindow {
-            applyFitScale()
-        }
-        if let focus {
-            selectedID = focus.id
-            navigate(to: focus)
-        } else if let reveal, !pdfView.visiblePages.contains(reveal.page) {
-            selectedID = reveal.id
-            navigate(to: reveal)
-        }
+        return EditFocus(focus: focus, reveal: reveal)
     }
 
     private func didChangeAnnotations(on entry: PageEntry) {
@@ -652,18 +697,31 @@ final class PDFEditorModel {
     }
 
     /// 같은 도구를 다시 누르면 기본 도구로 돌아간다.
+    /// 글자가 이미 선택돼 있으면 형광펜/밑줄은 그 선택에 바로 적용한다.
     func toggleTool(_ newTool: EditTool) {
+        if newTool == .highlight || newTool == .underline,
+           let selection = pdfView.currentSelection,
+           let text = selection.string?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !text.isEmpty {
+            addMarkup(selection, underline: newTool == .underline)
+            pdfView.setCurrentSelection(nil, animate: false)
+            return
+        }
         setTool(tool == newTool ? .select : newTool)
     }
 
     // MARK: - 색 / 크기 (새로 만들 때의 기본값)
 
-    /// 상단 바 색 버튼에 표시할 색: 손글씨 도구가 켜져 있으면 손글씨, 아니면 텍스트의 기본 색
+    /// 상단 바 색 버튼에 표시할 색
     var defaultColorForCurrentTool: NSColor {
-        tool == .draw ? inkColor : textColor
+        switch tool {
+        case .draw: return inkColor
+        case .highlight, .underline, .note: return markupColor
+        case .select, .text, .signature, .image: return textColor
+        }
     }
 
-    /// 새로 만들 텍스트/손글씨의 기본 색·크기를 바꾼다.
+    /// 새로 만들 주석의 기본 색·크기를 바꾼다.
     /// 이미 만든 주석에는 영향을 주지 않는다. (기존 주석은 더블클릭으로 수정)
     func setDefaultStyle(for target: StyleTarget, color: NSColor? = nil, size: CGFloat? = nil) {
         switch target {
@@ -675,6 +733,8 @@ final class PDFEditorModel {
             if let size { inkWidth = size }
             pdfView.inkColor = inkColor
             pdfView.inkWidth = inkWidth
+        case .markup:
+            if let color { markupColor = color }
         }
     }
 
@@ -690,6 +750,23 @@ final class PDFEditorModel {
             guard let self, let entry = self.entry(for: page) else { return }
             let annotation = AnnotationFactory.makeInk(points: points, color: self.inkColor, width: self.inkWidth)
             self.perform(.addAnnotation(annotation: annotation, entry: entry))
+        }
+        pdfView.onMarkup = { [weak self] selection in
+            guard let self else { return }
+            self.addMarkup(selection, underline: self.tool == .underline)
+        }
+        pdfView.onMarkupMiss = { [weak self] in
+            self?.showError("선택한 영역에서 글자를 찾지 못했습니다.\n글자가 있는 문장 위를 드래그하세요. 스캔된 이미지는 형광펜을 칠할 수 없습니다.")
+        }
+        pdfView.onPlaceNote = { [weak self] page, point in
+            self?.placeNote(on: page, at: point)
+        }
+        pdfView.onPlaceStamp = { [weak self] page, point in
+            self?.placeStamp(on: page, at: point)
+        }
+        pdfView.onCommitGeometry = { [weak self] annotation, page, from, to in
+            guard let self, let entry = self.entry(for: page) else { return }
+            self.perform(.modifyAnnotation(annotation: annotation, entry: entry, from: from, to: to))
         }
         pdfView.onMoveAnnotation = { [weak self] annotation, page, fromBounds, toBounds in
             guard let self, let entry = self.entry(for: page) else { return }
@@ -710,7 +787,11 @@ final class PDFEditorModel {
             guard let self else { return }
             if AnnotationFactory.isFreeText(annotation) {
                 self.editText(of: annotation, on: page)
-            } else {
+            } else if AnnotationFactory.isNote(annotation) {
+                self.editNote(of: annotation, on: page)
+            } else if AnnotationFactory.isMarkup(annotation) {
+                self.editMarkupColor(of: annotation, on: page)
+            } else if AnnotationFactory.isInk(annotation) {
                 self.editInkStyle(of: annotation, on: page)
             }
         }
@@ -785,6 +866,195 @@ final class PDFEditorModel {
         guard !AnnotationFactory.isSame(from.color, to.color) || from.size != to.size else { return }
         perform(.modifyAnnotation(annotation: annotation, entry: entry, from: from, to: to))
         pdfView.select(annotation, on: page)
+    }
+
+    private func addMarkup(_ selection: PDFSelection, underline: Bool) {
+        let pairs = AnnotationFactory.makeMarkup(selection: selection, underline: underline, color: markupColor)
+        let edits: [PageEdit] = pairs.compactMap { page, annotation in
+            guard let entry = entry(for: page) else { return nil }
+            return .addAnnotation(annotation: annotation, entry: entry)
+        }
+        guard !edits.isEmpty else { return }
+        perform(edits.count == 1 ? edits[0] : .batch(edits))
+    }
+
+    private func placeNote(on page: PDFPage, at point: CGPoint) {
+        guard let entry = entry(for: page),
+              let text = TextPrompt.runNote(
+                title: "메모", message: "메모 내용을 입력하세요", initialText: ""),
+              !text.isEmpty else { return }
+        let annotation = AnnotationFactory.makeNote(text, topLeft: point, in: page, color: markupColor)
+        perform(.addAnnotation(annotation: annotation, entry: entry))
+        setTool(.select)
+        pdfView.select(annotation, on: page)
+    }
+
+    private func editNote(of annotation: PDFAnnotation, on page: PDFPage) {
+        let from = AnnotationFactory.snapshot(of: annotation)
+        guard let entry = entry(for: page),
+              let text = TextPrompt.runNote(
+                title: "메모 수정", message: "메모 내용을 수정하세요",
+                initialText: annotation.contents ?? ""),
+              !text.isEmpty, text != from.contents else { return }
+        var to = from
+        to.contents = text
+        perform(.modifyAnnotation(annotation: annotation, entry: entry, from: from, to: to))
+        pdfView.select(annotation, on: page)
+    }
+
+    private func editMarkupColor(of annotation: PDFAnnotation, on page: PDFPage) {
+        let from = AnnotationFactory.snapshot(of: annotation)
+        guard let entry = entry(for: page),
+              let color = TextPrompt.runColor(
+                title: "색 변경", message: "형광펜/밑줄 색을 고르세요",
+                initial: from.color ?? markupColor) else { return }
+        let painted = AnnotationFactory.isHighlight(annotation) ? color.withAlphaComponent(0.45) : color.withAlphaComponent(1)
+        guard !AnnotationFactory.isSame(from.color, painted) else { return }
+        var to = from
+        to.color = painted
+        markupColor = color.withAlphaComponent(1)
+        perform(.modifyAnnotation(annotation: annotation, entry: entry, from: from, to: to))
+        pdfView.select(annotation, on: page)
+    }
+
+    /// 저장된 서명을 클릭한 위치에 넣도록 도구를 켠다. 서명이 없으면 먼저 그린다.
+    /// `fromImage`이면 그리기 창 대신 이미지 파일을 바로 고른다.
+    func armSignature(redraw: Bool, fromImage: Bool = false) {
+        if fromImage {
+            guard let image = SignaturePad.pickImage() else { return }
+            SignatureStore.save(image)
+            stampImage = image
+        } else if redraw || SignatureStore.image() == nil {
+            guard let image = SignaturePad.run() else { return }
+            SignatureStore.save(image)
+            stampImage = image
+        } else {
+            stampImage = SignatureStore.image()
+        }
+        stampMaxWidth = 180
+        setTool(.signature)
+    }
+
+    /// 이미지 파일을 고르고, 페이지를 클릭해 올리도록 도구를 켠다.
+    func beginImageStamp() {
+        if tool == .image {
+            setTool(.select)
+            return
+        }
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.image]
+        panel.allowsMultipleSelection = false
+        panel.canChooseDirectories = false
+        panel.message = "페이지 위에 올릴 이미지를 선택하세요"
+        guard panel.runModal() == .OK, let url = panel.url, let image = NSImage(contentsOf: url),
+              image.size.width > 0, image.size.height > 0 else { return }
+        stampImage = image
+        stampMaxWidth = 240
+        setTool(.image)
+    }
+
+    private func placeStamp(on page: PDFPage, at point: CGPoint) {
+        guard let entry = entry(for: page), let image = stampImage else { return }
+        let annotation = AnnotationFactory.makeStamp(
+            image: image, topLeft: point, in: page, maxWidth: stampMaxWidth)
+        perform(.addAnnotation(annotation: annotation, entry: entry))
+        // 한 번 넣은 뒤에도 도구가 켜져 있으면 클릭할 때마다 계속 생긴다.
+        setTool(.select)
+        pdfView.select(annotation, on: page)
+    }
+
+    // MARK: - 찾기 / 복사
+
+    func toggleFind() {
+        if isFindPresented {
+            closeFind()
+        } else {
+            presentFind()
+        }
+    }
+
+    func presentFind() {
+        guard document != nil else { return }
+        isFindPresented = true
+        findFocusToken += 1
+        if !findQuery.isEmpty {
+            refreshFindMatches(resetIndex: false, reveal: false)
+        }
+    }
+
+    func closeFind() {
+        isFindPresented = false
+        findDidReveal = false
+        pdfView.highlightedSelections = nil
+    }
+
+    func updateFindQuery(_ query: String) {
+        findQuery = query
+        findDidReveal = false
+        refreshFindMatches(resetIndex: true, reveal: false)
+    }
+
+    func findNext() {
+        guard document != nil else { return }
+        if !isFindPresented { presentFind() }
+        guard !findMatches.isEmpty else { return }
+        if findDidReveal {
+            findMatchPosition = (findMatchPosition + 1) % findMatches.count
+        }
+        revealFindMatch()
+    }
+
+    func findPrevious() {
+        guard document != nil else { return }
+        if !isFindPresented { presentFind() }
+        guard !findMatches.isEmpty else { return }
+        if findDidReveal {
+            findMatchPosition = (findMatchPosition - 1 + findMatches.count) % findMatches.count
+        }
+        revealFindMatch()
+    }
+
+    /// 선택된 본문을 복사한다. 선택 도구로 드래그한 뒤 ⌘C와 같다.
+    func copySelectedText() {
+        _ = pdfView.copySelectedText()
+    }
+
+    /// 입력 중에는 개수와 표시만 갱신한다. 페이지로 이동하면 검색 칸의 글자 입력이 끊긴다.
+    private func refreshFindMatches(resetIndex: Bool, reveal: Bool) {
+        let query = findQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let document, !query.isEmpty else {
+            findMatches = []
+            findMatchCount = 0
+            findMatchPosition = 0
+            findDidReveal = false
+            pdfView.highlightedSelections = nil
+            return
+        }
+        // 복사해 두지 않으면 한 곳을 보여주는 순간 나머지 검색 결과가 그 위치로 묶인다.
+        findMatches = PDFTextSearch.selections(in: document, query: query)
+        findMatchCount = findMatches.count
+        if findMatches.isEmpty {
+            findMatchPosition = 0
+            findDidReveal = false
+            pdfView.highlightedSelections = nil
+            return
+        }
+        if resetIndex || findMatchPosition >= findMatches.count {
+            findMatchPosition = 0
+        }
+        pdfView.highlightedSelections = findMatches.compactMap { $0.copy() as? PDFSelection }
+        if reveal {
+            revealFindMatch()
+        }
+    }
+
+    private func revealFindMatch() {
+        guard findMatches.indices.contains(findMatchPosition) else { return }
+        let match = (findMatches[findMatchPosition].copy() as? PDFSelection) ?? findMatches[findMatchPosition]
+        findDidReveal = true
+        pdfView.setCurrentSelection(match, animate: true)
+        pdfView.go(to: match)
+        findFocusToken += 1
     }
 
     // MARK: - 인쇄
@@ -902,6 +1172,43 @@ final class PDFEditorModel {
         graphics.cgContext.restoreGState()
         NSGraphicsContext.restoreGraphicsState()
         return rep.representation(using: .jpeg, properties: [.compressionFactor: 0.9])
+    }
+
+    /// 고른 페이지만 새 PDF 파일로 저장한다. 원본은 바뀌지 않는다.
+    func exportPagesAsPDF() {
+        guard let document, document.pageCount > 0 else { return }
+        let fileName = fileURL?.deletingPathExtension().lastPathComponent ?? "제목 없음"
+        let previews = entries.map { PageThumbnails.image(for: $0) }
+        guard let indices = PDFPagePicker.run(
+            document: document,
+            fileName: fileName,
+            title: "PDF로 저장할 페이지를 선택하세요",
+            confirmTitle: "저장",
+            images: previews
+        ), !indices.isEmpty else { return }
+
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [.pdf]
+        panel.canCreateDirectories = true
+        panel.nameFieldStringValue = "\(fileName)_발췌.pdf"
+        panel.directoryURL = fileURL?.deletingLastPathComponent()
+            ?? FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
+        panel.prompt = "저장"
+        panel.message = indices.count == 1
+            ? "선택한 페이지를 새 PDF로 저장합니다."
+            : "선택한 \(indices.count)페이지를 새 PDF로 저장합니다."
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+
+        let output = PDFDocument()
+        for index in indices {
+            guard let page = document.page(at: index)?.copy() as? PDFPage else { continue }
+            output.insert(page, at: output.pageCount)
+        }
+        if output.pageCount == 0 || !output.write(to: url) {
+            showError("PDF를 저장하지 못했습니다.")
+            return
+        }
+        NSWorkspace.shared.activateFileViewerSelecting([url])
     }
 
     // MARK: - 저장

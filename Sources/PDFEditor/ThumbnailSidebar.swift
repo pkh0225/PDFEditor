@@ -55,6 +55,11 @@ struct ThumbnailSidebar: View {
         } label: {
             Label("아래에 빈 페이지 추가", systemImage: "doc.badge.plus")
         }
+        Button {
+            model.duplicate(entry)
+        } label: {
+            Label("이 페이지 복제", systemImage: "plus.square.on.square")
+        }
 
         Divider()
 

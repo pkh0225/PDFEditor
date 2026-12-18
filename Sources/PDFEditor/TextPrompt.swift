@@ -56,6 +56,77 @@ extension TextPrompt {
         guard alert.runModal() == .alertFirstButtonReturn else { return nil }
         return (form.color, form.size)
     }
+
+    /// 메모 내용만 입력받는다. 취소하거나 빈 문자열이면 nil.
+    @MainActor
+    static func runNote(title: String, message: String, initialText: String) -> String? {
+        let alert = NSAlert()
+        alert.messageText = title
+        alert.informativeText = message
+        alert.addButton(withTitle: "확인")
+        alert.addButton(withTitle: "취소")
+
+        let textView = NSTextView(frame: NSRect(x: 0, y: 0, width: 320, height: 72))
+        textView.string = initialText
+        textView.font = .systemFont(ofSize: 13)
+        textView.isRichText = false
+        textView.isAutomaticQuoteSubstitutionEnabled = false
+        let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 320, height: 72))
+        scroll.documentView = textView
+        scroll.hasVerticalScroller = true
+        scroll.borderType = .bezelBorder
+        alert.accessoryView = scroll
+        alert.window.initialFirstResponder = textView
+
+        guard alert.runModal() == .alertFirstButtonReturn else { return nil }
+        let text = textView.string.trimmingCharacters(in: .whitespacesAndNewlines)
+        return text.isEmpty ? nil : text
+    }
+
+    /// 색만 고르는 창. 취소하면 nil.
+    @MainActor
+    static func runColor(title: String, message: String, initial: NSColor) -> NSColor? {
+        let alert = NSAlert()
+        alert.messageText = title
+        alert.informativeText = message
+        alert.addButton(withTitle: "확인")
+        alert.addButton(withTitle: "취소")
+        let form = ColorOnlyForm(color: initial)
+        alert.accessoryView = form
+        guard alert.runModal() == .alertFirstButtonReturn else { return nil }
+        return form.color
+    }
+}
+
+/// 색 견본만 있는 폼
+@MainActor
+private final class ColorOnlyForm: NSView {
+    private(set) var color: NSColor
+    private var swatches: [SwatchButton] = []
+
+    init(color: NSColor) {
+        self.color = color
+        super.init(frame: NSRect(x: 0, y: 0, width: 280, height: 36))
+        for (index, item) in AnnotationFactory.palette.enumerated() {
+            let button = SwatchButton(color: item.color)
+            button.toolTip = item.name
+            button.target = self
+            button.action = #selector(pickColor(_:))
+            button.frame = NSRect(x: CGFloat(index) * 34, y: 4, width: 28, height: 28)
+            button.isChosen = AnnotationFactory.isSame(item.color, color)
+            addSubview(button)
+            swatches.append(button)
+        }
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    @objc private func pickColor(_ sender: SwatchButton) {
+        color = sender.swatchColor
+        for button in swatches {
+            button.isChosen = button === sender
+        }
+    }
 }
 
 /// 입력창 안에 들어가는 폼: (텍스트 입력칸) + 색상 견본 + 크기/굵기 선택.

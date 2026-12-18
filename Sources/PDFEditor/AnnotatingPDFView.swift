@@ -3,12 +3,22 @@ import PDFKit
 
 /// 상세 화면에서 사용하는 도구
 enum EditTool {
-    /// 기본: 텍스트 선택, 주석 선택/이동/삭제
+    /// 기본: 텍스트 선택·복사, 주석 선택/이동/삭제
     case select
     /// 클릭한 위치에 텍스트 추가
     case text
     /// 마우스로 손글씨 그리기
     case draw
+    /// 글자 위를 드래그해 형광펜
+    case highlight
+    /// 글자 위를 드래그해 밑줄
+    case underline
+    /// 클릭한 위치에 메모
+    case note
+    /// 클릭한 위치에 저장된 서명
+    case signature
+    /// 클릭한 위치에 고른 이미지
+    case image
 }
 
 /// 텍스트/손글씨 주석 입력과 선택·이동을 처리하는 PDFView.
@@ -30,6 +40,14 @@ final class AnnotatingPDFView: PDFView {
 
     var onPlaceText: ((PDFPage, CGPoint) -> Void)?
     var onStroke: ((PDFPage, [CGPoint]) -> Void)?
+    /// 형광펜/밑줄로 칠할 텍스트 선택
+    var onMarkup: ((PDFSelection) -> Void)?
+    /// 글자가 없는 곳을 길게 드래그했을 때
+    var onMarkupMiss: (() -> Void)?
+    var onPlaceNote: ((PDFPage, CGPoint) -> Void)?
+    var onPlaceStamp: ((PDFPage, CGPoint) -> Void)?
+    /// 이미지 크기·회전을 확정할 때: (주석, 페이지, 바꾸기 전, 바꾼 뒤)
+    var onCommitGeometry: ((PDFAnnotation, PDFPage, AnnotationSnapshot, AnnotationSnapshot) -> Void)?
     var onMoveAnnotation: ((PDFAnnotation, PDFPage, CGRect, CGRect) -> Void)?
     /// 주석이 다른 페이지로 옮겨졌을 때: (주석, 원래 페이지, 원래 영역, 새 페이지, 새 영역)
     var onRelocateAnnotation: ((PDFAnnotation, PDFPage, CGRect, PDFPage, CGRect) -> Void)?
@@ -46,8 +64,15 @@ final class AnnotatingPDFView: PDFView {
         /// `originPage`/`original`: 드래그를 시작한 페이지와 영역, `page`: 지금 주석이 올라가 있는 페이지,
         /// `grab`: 주석 왼쪽 아래 모서리에서 마우스를 잡은 지점까지의 거리
         case move(annotation: PDFAnnotation, originPage: PDFPage, original: CGRect, page: PDFPage, grab: CGPoint)
+        /// 형광펜/밑줄: 시작 페이지와 페이지 좌표
+        case markup(page: PDFPage, start: CGPoint)
+        /// 이미지 모서리: 중심을 기준으로 비율을 유지하며 키운다
+        case resize(stamp: ImageStampAnnotation, page: PDFPage, center: CGPoint, startSize: CGSize, startDistance: CGFloat)
+        /// 이미지 회전 손잡이
+        case rotate(stamp: ImageStampAnnotation, page: PDFPage, center: CGPoint, startRotation: CGFloat, startAngle: CGFloat)
     }
     private var drag: Drag?
+    private var editStart: AnnotationSnapshot?
 
     // MARK: - 선택
 
@@ -83,10 +108,11 @@ final class AnnotatingPDFView: PDFView {
         guard hit != nil, let event = NSApp.currentEvent, event.type == .leftMouseDown else { return hit }
 
         switch tool {
-        case .text, .draw:
+        case .text, .draw, .highlight, .underline, .note, .signature, .image:
             return self
         case .select:
             let viewPoint = convert(point, from: superview)
+            if stampHandle(at: viewPoint) != nil { return self }
             if let (page, pagePoint) = pagePoint(for: viewPoint),
                editableAnnotation(on: page, at: pagePoint) != nil {
                 return self
@@ -110,7 +136,41 @@ final class AnnotatingPDFView: PDFView {
                 drag = .stroke(page: page, points: [point], preview: nil)
             }
 
+        case .highlight, .underline:
+            if let (page, point) = pagePoint(for: viewPoint) {
+                drag = .markup(page: page, start: point)
+                updateMarkupSelection(from: page, start: point, to: viewPoint)
+            }
+
+        case .note:
+            if let (page, point) = pagePoint(for: viewPoint) {
+                onPlaceNote?(page, point)
+            }
+
+        case .signature, .image:
+            if let (page, point) = pagePoint(for: viewPoint) {
+                onPlaceStamp?(page, point)
+            }
+
         case .select:
+            if let handle = stampHandle(at: viewPoint),
+               let stamp = selectedAnnotation as? ImageStampAnnotation,
+               let page = selectedPage {
+                editStart = AnnotationFactory.snapshot(of: stamp)
+                let center = stamp.center
+                let pagePoint = convert(viewPoint, to: page)
+                switch handle {
+                case .rotate:
+                    drag = .rotate(
+                        stamp: stamp, page: page, center: center, startRotation: stamp.rotation,
+                        startAngle: atan2(pagePoint.y - center.y, pagePoint.x - center.x))
+                case .corner:
+                    drag = .resize(
+                        stamp: stamp, page: page, center: center, startSize: stamp.contentSize,
+                        startDistance: max(hypot(pagePoint.x - center.x, pagePoint.y - center.y), 1))
+                }
+                return
+            }
             guard let (page, point) = pagePoint(for: viewPoint),
                   let annotation = editableAnnotation(on: page, at: point) else {
                 deselectAnnotation()
@@ -122,6 +182,7 @@ final class AnnotatingPDFView: PDFView {
                 onEditAnnotation?(annotation, page)
                 return
             }
+            if !AnnotationFactory.canMove(annotation) { return }
             let origin = annotation.bounds.origin
             drag = .move(
                 annotation: annotation, originPage: page, original: annotation.bounds,
@@ -165,6 +226,26 @@ final class AnnotatingPDFView: PDFView {
             refreshSelectionDisplay()
             drag = .move(annotation: annotation, originPage: originPage, original: original, page: target, grab: grab)
 
+        case let .resize(stamp, page, center, startSize, startDistance):
+            let point = convert(viewPoint, to: page)
+            let scale = min(max(hypot(point.x - center.x, point.y - center.y) / startDistance, 0.15), 12)
+            stamp.contentSize = CGSize(
+                width: max(startSize.width * scale, 16),
+                height: max(startSize.height * scale, 16))
+            stamp.place(around: center, on: page)
+            annotationsChanged(on: page)
+            refreshSelectionDisplay()
+
+        case let .rotate(stamp, page, center, startRotation, startAngle):
+            let point = convert(viewPoint, to: page)
+            stamp.rotation = startRotation + atan2(point.y - center.y, point.x - center.x) - startAngle
+            stamp.place(around: center, on: page)
+            annotationsChanged(on: page)
+            refreshSelectionDisplay()
+
+        case let .markup(page, start):
+            updateMarkupSelection(from: page, start: start, to: viewPoint)
+
         case nil:
             super.mouseDragged(with: event)
         }
@@ -190,9 +271,63 @@ final class AnnotatingPDFView: PDFView {
                 onMoveAnnotation?(annotation, page, original, annotation.bounds)
             }
 
+        case let .resize(stamp, page, _, _, _):
+            commitStampEdit(stamp, on: page)
+
+        case let .rotate(stamp, page, _, _, _):
+            commitStampEdit(stamp, on: page)
+
+        case let .markup(page, start):
+            let viewPoint = convert(event.locationInWindow, from: nil)
+            updateMarkupSelection(from: page, start: start, to: viewPoint)
+            let selection = currentSelection
+            let text = selection?.string?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            setCurrentSelection(nil, animate: false)
+            if let selection, !text.isEmpty {
+                onMarkup?(selection)
+            } else if hypot(viewPoint.x - convert(start, from: page).x, viewPoint.y - convert(start, from: page).y) > 8 {
+                onMarkupMiss?()
+            }
+
         case nil:
             super.mouseUp(with: event)
         }
+    }
+
+    /// 선택된 본문을 클립보드에 복사한다. 선택 도구에서 드래그한 글자는 ⌘C로도 복사된다.
+    func copySelectedText() -> Bool {
+        guard let text = currentSelection?.string, !text.isEmpty else { return false }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+        return true
+    }
+
+    override func copy(_ sender: Any?) {
+        if copySelectedText() { return }
+        super.copy(sender)
+    }
+
+    /// 우클릭 메뉴 맨 위의 시스템 글자 색 선택(빈 제목의 색 버튼)은 빼 둔다.
+    override func menu(for event: NSEvent) -> NSMenu? {
+        guard let menu = super.menu(for: event) else { return nil }
+        var removedColor = false
+        while let first = menu.items.first {
+            let viewName = first.view.map { String(describing: type(of: $0)) } ?? ""
+            let isSystemColor = (first.title.isEmpty && first.view != nil)
+                || viewName.localizedCaseInsensitiveContains("Color")
+                || viewName.localizedCaseInsensitiveContains("Format")
+            if isSystemColor {
+                menu.removeItem(at: 0)
+                removedColor = true
+                continue
+            }
+            if removedColor, first.isSeparatorItem {
+                menu.removeItem(at: 0)
+                continue
+            }
+            break
+        }
+        return menu
     }
 
     // MARK: - 키보드 / 커서
@@ -218,8 +353,8 @@ final class AnnotatingPDFView: PDFView {
     override func resetCursorRects() {
         super.resetCursorRects()
         switch tool {
-        case .text: addCursorRect(bounds, cursor: .iBeam)
-        case .draw: addCursorRect(bounds, cursor: .crosshair)
+        case .text, .highlight, .underline: addCursorRect(bounds, cursor: .iBeam)
+        case .draw, .note, .signature, .image: addCursorRect(bounds, cursor: .crosshair)
         case .select: break
         }
     }
@@ -234,9 +369,50 @@ final class AnnotatingPDFView: PDFView {
     func updateOverlay() {
         guard let annotation = selectedAnnotation, let page = selectedPage else {
             overlay.rect = nil
+            overlay.corners = []
+            overlay.rotatePoint = nil
             return
         }
+        if let stamp = annotation as? ImageStampAnnotation {
+            overlay.rect = nil
+            overlay.corners = stamp.corners().map { convert($0, from: page) }
+            let offset = 22 / max(scaleFactor, 0.05)
+            overlay.rotatePoint = convert(stamp.rotateHandle(screenOffset: offset), from: page)
+            return
+        }
+        overlay.corners = []
+        overlay.rotatePoint = nil
         overlay.rect = convert(annotation.bounds, from: page).insetBy(dx: -3, dy: -3)
+    }
+
+    private enum StampHandle {
+        case corner
+        case rotate
+    }
+
+    /// 선택된 이미지의 모서리 또는 회전 손잡이.
+    private func stampHandle(at viewPoint: CGPoint) -> StampHandle? {
+        guard let stamp = selectedAnnotation as? ImageStampAnnotation, let page = selectedPage else { return nil }
+        let offset = 22 / max(scaleFactor, 0.05)
+        let rotate = convert(stamp.rotateHandle(screenOffset: offset), from: page)
+        if hypot(viewPoint.x - rotate.x, viewPoint.y - rotate.y) <= 12 { return .rotate }
+        for corner in stamp.corners() {
+            let view = convert(corner, from: page)
+            if hypot(viewPoint.x - view.x, viewPoint.y - view.y) <= 12 { return .corner }
+        }
+        return nil
+    }
+
+    private func commitStampEdit(_ stamp: PDFAnnotation, on page: PDFPage) {
+        guard let editStart else { return }
+        let now = AnnotationFactory.snapshot(of: stamp)
+        self.editStart = nil
+        let changed = now.bounds != editStart.bounds
+            || now.rotation != editStart.rotation
+            || now.imageSize != editStart.imageSize
+        if changed {
+            onCommitGeometry?(stamp, page, editStart, now)
+        }
     }
 
     private func startOverlay() {
@@ -286,6 +462,14 @@ final class AnnotatingPDFView: PDFView {
         return result
     }
 
+    /// 드래그 구간의 글자를 선택 표시한다.
+    private func updateMarkupSelection(from startPage: PDFPage, start: CGPoint, to viewPoint: CGPoint) {
+        let endPage = page(for: viewPoint, nearest: true) ?? startPage
+        let end = convert(viewPoint, to: endPage)
+        let selection = document?.selection(from: startPage, at: start, to: endPage, at: end)
+        setCurrentSelection(selection, animate: false)
+    }
+
     private func pagePoint(for viewPoint: CGPoint) -> (PDFPage, CGPoint)? {
         guard let page = page(for: viewPoint, nearest: false) else { return nil }
         return (page, convert(viewPoint, to: page))
@@ -303,6 +487,12 @@ private final class SelectionOverlayView: NSView {
     var rect: NSRect? {
         didSet { needsDisplay = true }
     }
+    var corners: [CGPoint] = [] {
+        didSet { needsDisplay = true }
+    }
+    var rotatePoint: CGPoint? {
+        didSet { needsDisplay = true }
+    }
 
     // PDFView와 같은 좌표 방향을 쓰도록 맞춘다.
     override var isFlipped: Bool { superview?.isFlipped ?? false }
@@ -310,11 +500,47 @@ private final class SelectionOverlayView: NSView {
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
     override func draw(_ dirtyRect: NSRect) {
+        if corners.count == 4 {
+            let path = NSBezierPath()
+            path.move(to: corners[0])
+            for point in corners.dropFirst() {
+                path.line(to: point)
+            }
+            path.close()
+            path.lineWidth = 1.5
+            path.setLineDash([5, 3], count: 2, phase: 0)
+            NSColor.controlAccentColor.setStroke()
+            path.stroke()
+
+            if let rotatePoint {
+                let top = CGPoint(x: (corners[2].x + corners[3].x) / 2, y: (corners[2].y + corners[3].y) / 2)
+                let stem = NSBezierPath()
+                stem.move(to: top)
+                stem.line(to: rotatePoint)
+                stem.lineWidth = 1
+                NSColor.controlAccentColor.setStroke()
+                stem.stroke()
+                drawHandle(at: rotatePoint)
+            }
+            for point in corners {
+                drawHandle(at: point)
+            }
+            return
+        }
         guard let rect else { return }
         let path = NSBezierPath(roundedRect: rect, xRadius: 2, yRadius: 2)
         path.lineWidth = 1.5
         path.setLineDash([5, 3], count: 2, phase: 0)
         NSColor.controlAccentColor.setStroke()
         path.stroke()
+    }
+
+    private func drawHandle(at point: CGPoint) {
+        let handle = NSBezierPath(ovalIn: CGRect(x: point.x - 4.5, y: point.y - 4.5, width: 9, height: 9))
+        NSColor.white.setFill()
+        handle.fill()
+        NSColor.controlAccentColor.setStroke()
+        handle.lineWidth = 1.5
+        handle.stroke()
     }
 }
