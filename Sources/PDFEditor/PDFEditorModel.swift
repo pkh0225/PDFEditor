@@ -32,6 +32,8 @@ enum PageEdit {
     case rotate(entry: PageEntry, degrees: Int)
     /// `from` 위치의 페이지를 `to`(이동 후 최종 인덱스)로 옮긴다.
     case move(entry: PageEntry, from: Int, to: Int)
+    /// 페이지 순서를 통째로 바꾼다. 여러 장을 함께 옮길 때 쓴다.
+    case reorder(from: [PageEntry], to: [PageEntry])
     /// 페이지에 주석(텍스트/손글씨)을 추가/삭제/수정한다.
     case addAnnotation(annotation: PDFAnnotation, entry: PageEntry)
     case removeAnnotation(annotation: PDFAnnotation, entry: PageEntry)
@@ -47,6 +49,7 @@ enum PageEdit {
         case let .remove(entries, at): return .insert(entries: entries, at: at)
         case let .rotate(entry, degrees): return .rotate(entry: entry, degrees: -degrees)
         case let .move(entry, from, to): return .move(entry: entry, from: to, to: from)
+        case let .reorder(from, to): return .reorder(from: to, to: from)
         case let .addAnnotation(a, entry): return .removeAnnotation(annotation: a, entry: entry)
         case let .removeAnnotation(a, entry): return .addAnnotation(annotation: a, entry: entry)
         case let .modifyAnnotation(a, entry, from, to): return .modifyAnnotation(annotation: a, entry: entry, from: to, to: from)
@@ -54,6 +57,11 @@ enum PageEdit {
         case let .batch(edits): return .batch(edits.reversed().map(\.inverse))
         }
     }
+}
+
+/// 페이지를 옮길 위치
+enum PagePlacement {
+    case up, down, first, last
 }
 
 struct EditRecord {
@@ -73,6 +81,8 @@ final class PDFEditorModel {
     private(set) var fileURL: URL?
     private(set) var entries: [PageEntry] = []
     var selectedID: PageEntry.ID?
+    /// 썸네일 목록에서 고른 페이지들. 여러 장이면 삭제·회전·이동이 이 페이지들에 적용된다.
+    private(set) var selectedIDs: Set<PageEntry.ID> = []
 
     /// 현재 선택된 도구 (텍스트 추가 / 손글씨 / 기본)
     private(set) var tool: EditTool = .select
@@ -268,17 +278,49 @@ final class PDFEditorModel {
         }
         if let first = entries.first {
             selectedID = first.id
+            selectedIDs = [first.id]
             navigate(to: first)
         }
     }
 
     // MARK: - 선택 / 이동
 
-    /// 사용자가 썸네일을 눌렀을 때.
+    /// 사용자가 썸네일을 눌렀을 때. 한 장만 고른 경우다.
     func userSelected(_ id: PageEntry.ID?) {
-        guard let id, let entry = entries.first(where: { $0.id == id }) else { return }
-        selectedID = id
-        navigate(to: entry)
+        guard let id else { return }
+        userSelected([id])
+    }
+
+    /// 사용자가 썸네일 목록에서 페이지를 골랐을 때. ⌘클릭·⇧클릭이면 여러 장이 들어온다.
+    func userSelected(_ ids: Set<PageEntry.ID>) {
+        let next = Set(entries.map(\.id)).intersection(ids)
+        guard !next.isEmpty else { return }
+        let added = next.subtracting(selectedIDs)
+        selectedIDs = next
+
+        // 새로 누른 페이지가 하나면 그 페이지를, 아니면 지금 보던 페이지가 선택에 남아 있을 때 그대로 둔다.
+        let focusID: PageEntry.ID
+        if added.count == 1, let only = added.first {
+            focusID = only
+        } else if let selectedID, next.contains(selectedID) {
+            focusID = selectedID
+        } else if let first = entries.first(where: { next.contains($0.id) }) {
+            focusID = first.id
+        } else {
+            return
+        }
+        selectedID = focusID
+        if let entry = entries.first(where: { $0.id == focusID }) {
+            navigate(to: entry)
+        }
+    }
+
+    /// 지금 편집할 페이지들. 여러 장을 골랐으면 그 페이지들, 아니면 보고 있는 페이지.
+    private var selectedEntries: [PageEntry] {
+        let picked = entries.filter { selectedIDs.contains($0.id) }
+        if !picked.isEmpty { return picked }
+        if let selectedID, let entry = entries.first(where: { $0.id == selectedID }) { return [entry] }
+        return []
     }
 
     private func navigate(to entry: PageEntry) {
@@ -297,8 +339,14 @@ final class PDFEditorModel {
         guard .now >= ignorePageChangesUntil else { return }
         guard let page = pdfView.currentPage,
               let entry = entries.first(where: { $0.page === page }) else { return }
+        // 여러 장을 고른 채 그중 한 장을 보고 있으면 선택을 유지한다.
+        if selectedIDs.contains(entry.id) {
+            selectedID = entry.id
+            return
+        }
         if selectedID != entry.id {
             selectedID = entry.id
+            selectedIDs = [entry.id]
         }
     }
 
@@ -335,26 +383,115 @@ final class PDFEditorModel {
     func moveToLast(_ entry: PageEntry) { move(entry, to: entries.count - 1) }
 
     /// 썸네일 드래그로 순서를 바꿀 때(SwiftUI onMove 규약: destination은 이동 전 기준).
+    /// 여러 장을 고른 채 끌면 고른 페이지가 함께 옮겨진다.
     func move(fromOffsets source: IndexSet, toOffset destination: Int) {
-        guard let from = source.first, entries.indices.contains(from) else { return }
-        move(entries[from], to: destination > from ? destination - 1 : destination)
+        var order = entries
+        order.move(fromOffsets: source, toOffset: destination)
+        reorder(to: order)
+    }
+
+    /// 우클릭한 페이지가 여러 장 선택에 들어 있으면 선택 전체를, 아니면 그 페이지만 대상으로 한다.
+    func actionTargets(for entry: PageEntry) -> [PageEntry] {
+        if selectedIDs.count > 1, selectedIDs.contains(entry.id) {
+            return entries.filter { selectedIDs.contains($0.id) }
+        }
+        return [entry]
+    }
+
+    /// 대상 페이지들을 오른쪽으로 90° 돌린다. 왼쪽이면 `left`.
+    func rotate(_ targets: [PageEntry], left: Bool) {
+        let edits = targets.map { PageEdit.rotate(entry: $0, degrees: left ? -90 : 90) }
+        guard let first = edits.first else { return }
+        perform(edits.count == 1 ? first : .batch(edits))
+    }
+
+    /// 대상 페이지들을 한 칸 위/아래, 또는 맨 앞/맨 뒤로 옮긴다. 서로의 순서는 유지한다.
+    func move(_ targets: [PageEntry], _ placement: PagePlacement) {
+        let ids = Set(targets.map(\.id))
+        let picked = entries.filter { ids.contains($0.id) }
+        let rest = entries.filter { !ids.contains($0.id) }
+        guard !picked.isEmpty, !rest.isEmpty else { return }
+
+        let order: [PageEntry]
+        switch placement {
+        case .up:
+            guard let first = entries.firstIndex(where: { ids.contains($0.id) }),
+                  let pivot = entries[..<first].last,
+                  let at = rest.firstIndex(where: { $0 === pivot }) else { return }
+            order = Array(rest[..<at]) + picked + Array(rest[at...])
+        case .down:
+            guard let last = entries.lastIndex(where: { ids.contains($0.id) }),
+                  last + 1 < entries.count,
+                  let at = rest.firstIndex(where: { $0 === entries[last + 1] }) else { return }
+            order = Array(rest[...at]) + picked + Array(rest[(at + 1)...])
+        case .first:
+            order = picked + rest
+        case .last:
+            order = rest + picked
+        }
+        reorder(to: order)
+        selectedIDs = ids
+    }
+
+    /// 대상 페이지들을 옮길 수 있는지. 메뉴를 흐리게 할 때 쓴다.
+    func canMove(_ targets: [PageEntry], _ placement: PagePlacement) -> Bool {
+        let ids = Set(targets.map(\.id))
+        guard let first = entries.firstIndex(where: { ids.contains($0.id) }),
+              let last = entries.lastIndex(where: { ids.contains($0.id) }),
+              targets.count < entries.count else { return false }
+        switch placement {
+        case .up, .first: return first > 0
+        case .down, .last: return last < entries.count - 1
+        }
+    }
+
+    private func reorder(to order: [PageEntry]) {
+        guard order.map(\.id) != entries.map(\.id) else { return }
+        perform(.reorder(from: entries, to: order))
     }
 
     /// 페이지를 삭제한다. 삭제 전에 확인창을 띄운다.
     func delete(_ entry: PageEntry) {
-        guard entries.count > 1 else {
+        delete([entry])
+    }
+
+    /// 여러 페이지를 한 번에 삭제한다. 최소 한 페이지는 남아야 한다.
+    func delete(_ targets: [PageEntry]) {
+        let ids = Set(targets.map(\.id))
+        let indexed = entries.enumerated().filter { ids.contains($0.element.id) }
+        guard !indexed.isEmpty else { return }
+        guard indexed.count < entries.count else {
             showError("마지막 한 페이지는 삭제할 수 없습니다.")
             return
         }
-        guard let index = entries.firstIndex(where: { $0 === entry }) else { return }
-        guard confirmDelete(pageNumber: index + 1) else { return }
-        perform(.remove(entries: [entry], at: index))
+        let confirmed: Bool
+        if indexed.count == 1, let only = indexed.first {
+            confirmed = confirmDelete(pageNumber: only.offset + 1)
+        } else {
+            confirmed = confirmDelete(count: indexed.count)
+        }
+        guard confirmed else { return }
+        // 뒤에서부터 지워야 앞 페이지의 번호가 밀리지 않는다.
+        let edits = indexed.reversed().map { PageEdit.remove(entries: [$0.element], at: $0.offset) }
+        perform(edits.count == 1 ? edits[0] : .batch(edits))
+        if let selectedID { selectedIDs = [selectedID] }
     }
 
     /// 현재 선택된 페이지 삭제 (Delete 키)
     func deleteSelectedPage() {
-        guard let id = selectedID, let entry = entries.first(where: { $0.id == id }) else { return }
-        delete(entry)
+        delete(selectedEntries)
+    }
+
+    private func confirmDelete(count: Int) -> Bool {
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "선택한 \(count)페이지를 삭제하시겠습니까?"
+        alert.informativeText = "삭제한 뒤에도 ⌘Z로 되돌릴 수 있습니다."
+        let delete = alert.addButton(withTitle: "삭제")
+        delete.hasDestructiveAction = true
+        let cancel = alert.addButton(withTitle: "취소")
+        cancel.keyEquivalent = "\u{1b}"  // Esc
+        return alert.runModal() == .alertFirstButtonReturn
     }
 
     private func confirmDelete(pageNumber: Int) -> Bool {
@@ -439,11 +576,18 @@ final class PDFEditorModel {
         perform(.insert(entries: [PageEntry(page: page)], at: below ? index + 1 : index))
     }
 
-    /// 페이지를 바로 아래에 복제한다. 주석도 함께 복사된다.
-    func duplicate(_ entry: PageEntry) {
-        guard let index = entries.firstIndex(where: { $0 === entry }),
-              let page = entry.page.copy() as? PDFPage else { return }
-        perform(.insert(entries: [PageEntry(page: page)], at: index + 1))
+    /// 페이지를 복제한다. 주석도 함께 복사된다.
+    /// 한 장이면 바로 아래에, 여러 장이면 고른 페이지 순서를 유지해 마지막 페이지 아래에 넣는다.
+    func duplicate(_ targets: [PageEntry]) {
+        let ids = Set(targets.map(\.id))
+        let picked = entries.filter { ids.contains($0.id) }
+        guard let last = entries.lastIndex(where: { ids.contains($0.id) }) else { return }
+        let copies = picked.compactMap { entry in
+            (entry.page.copy() as? PDFPage).map { PageEntry(page: $0) }
+        }
+        guard copies.count == picked.count else { return }
+        perform(.insert(entries: copies, at: last + 1))
+        selectedIDs = Set(copies.map(\.id))
     }
 
     /// PDF 파일을 읽어 문서로 돌려준다. 열 수 없거나 암호가 걸려 있으면 nil.
@@ -480,11 +624,15 @@ final class PDFEditorModel {
         if isFitToWindow {
             applyFitScale()
         }
+        // 지워진 페이지는 선택에서 빼고, 보여 줄 페이지가 선택 밖이면 그 페이지만 고른다.
+        selectedIDs.formIntersection(Set(entries.map(\.id)))
         if let focus = result.focus {
             selectedID = focus.id
+            if !selectedIDs.contains(focus.id) { selectedIDs = [focus.id] }
             navigate(to: focus)
         } else if let reveal = result.reveal, !pdfView.visiblePages.contains(reveal.page) {
             selectedID = reveal.id
+            if !selectedIDs.contains(reveal.id) { selectedIDs = [reveal.id] }
             navigate(to: reveal)
         }
     }
@@ -523,6 +671,17 @@ final class PDFEditorModel {
             entries.remove(at: from)
             entries.insert(entry, at: to)
             focus = entry
+
+        case let .reorder(_, to):
+            // 앞에서부터, 그 자리에 와야 할 페이지를 끌어와 놓는다.
+            for (index, entry) in to.enumerated() {
+                let current = document.index(for: entry.page)
+                if current != index, current != NSNotFound {
+                    document.removePage(at: current)
+                    document.insert(entry.page, at: index)
+                }
+            }
+            entries = to
 
         case let .addAnnotation(annotation, entry):
             entry.page.addAnnotation(annotation)
@@ -683,10 +842,9 @@ final class PDFEditorModel {
         applyingFit = false
     }
 
-    /// 현재 보고 있는(선택된) 페이지를 90° 회전 (기본: 오른쪽)
+    /// 현재 보고 있는(선택된) 페이지를 90° 회전 (기본: 오른쪽). 썸네일에서 여러 장을 골랐으면 그 페이지들을 돌린다.
     func rotateCurrentPage(left: Bool = false) {
-        guard let id = selectedID, let entry = entries.first(where: { $0.id == id }) else { return }
-        if left { rotateLeft(entry) } else { rotateRight(entry) }
+        rotate(selectedEntries, left: left)
     }
 
     // MARK: - 텍스트 / 손글씨 주석

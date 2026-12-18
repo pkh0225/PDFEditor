@@ -3,13 +3,14 @@ import PDFKit
 import SwiftUI
 
 /// 왼쪽 썸네일 목록. 행을 우클릭하면 삭제/추가/회전 메뉴가 나타난다.
+/// ⌘클릭·⇧클릭으로 여러 장을 고르면 삭제·회전·이동이 고른 페이지 모두에 적용된다.
 struct ThumbnailSidebar: View {
     let model: PDFEditorModel
 
     var body: some View {
         ScrollViewReader { proxy in
             List(selection: Binding(
-                get: { model.selectedID },
+                get: { model.selectedIDs },
                 set: { model.userSelected($0) }
             )) {
                 ForEach(Array(model.entries.enumerated()), id: \.element.id) { index, entry in
@@ -32,6 +33,9 @@ struct ThumbnailSidebar: View {
 
     @ViewBuilder
     private func contextMenu(for entry: PageEntry, index: Int) -> some View {
+        let targets = model.actionTargets(for: entry)
+        let many = targets.count > 1
+
         Button {
             model.addFiles(relativeTo: entry, below: false)
         } label: {
@@ -56,59 +60,59 @@ struct ThumbnailSidebar: View {
             Label("아래에 빈 페이지 추가", systemImage: "doc.badge.plus")
         }
         Button {
-            model.duplicate(entry)
+            model.duplicate(targets)
         } label: {
-            Label("이 페이지 복제", systemImage: "plus.square.on.square")
+            Label(many ? "선택한 페이지 복제" : "이 페이지 복제", systemImage: "plus.square.on.square")
         }
 
         Divider()
 
         Button {
-            model.rotateRight(entry)
+            model.rotate(targets, left: false)
         } label: {
-            Label("오른쪽으로 90° 회전", systemImage: "rotate.right")
+            Label(many ? "선택한 페이지 오른쪽으로 90° 회전" : "오른쪽으로 90° 회전", systemImage: "rotate.right")
         }
         Button {
-            model.rotateLeft(entry)
+            model.rotate(targets, left: true)
         } label: {
-            Label("왼쪽으로 90° 회전", systemImage: "rotate.left")
+            Label(many ? "선택한 페이지 왼쪽으로 90° 회전" : "왼쪽으로 90° 회전", systemImage: "rotate.left")
         }
 
         Divider()
 
         Button {
-            model.moveUp(entry)
+            model.move(targets, .up)
         } label: {
-            Label("위로 이동", systemImage: "arrow.up")
+            Label(many ? "선택한 페이지 위로 이동" : "위로 이동", systemImage: "arrow.up")
         }
-        .disabled(index == 0)
+        .disabled(!model.canMove(targets, .up))
         Button {
-            model.moveDown(entry)
+            model.move(targets, .down)
         } label: {
-            Label("아래로 이동", systemImage: "arrow.down")
+            Label(many ? "선택한 페이지 아래로 이동" : "아래로 이동", systemImage: "arrow.down")
         }
-        .disabled(index >= model.entries.count - 1)
+        .disabled(!model.canMove(targets, .down))
         Button {
-            model.moveToFirst(entry)
+            model.move(targets, .first)
         } label: {
-            Label("맨 앞으로 이동", systemImage: "arrow.up.to.line")
+            Label(many ? "선택한 페이지 맨 앞으로 이동" : "맨 앞으로 이동", systemImage: "arrow.up.to.line")
         }
-        .disabled(index == 0)
+        .disabled(!model.canMove(targets, .first))
         Button {
-            model.moveToLast(entry)
+            model.move(targets, .last)
         } label: {
-            Label("맨 뒤로 이동", systemImage: "arrow.down.to.line")
+            Label(many ? "선택한 페이지 맨 뒤로 이동" : "맨 뒤로 이동", systemImage: "arrow.down.to.line")
         }
-        .disabled(index >= model.entries.count - 1)
+        .disabled(!model.canMove(targets, .last))
 
         Divider()
 
         Button(role: .destructive) {
-            model.delete(entry)
+            model.delete(targets)
         } label: {
-            Label("삭제", systemImage: "trash")
+            Label(many ? "선택한 페이지 삭제" : "삭제", systemImage: "trash")
         }
-        .disabled(model.entries.count <= 1)
+        .disabled(targets.count >= model.entries.count)
     }
 }
 
