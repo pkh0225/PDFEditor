@@ -855,16 +855,7 @@ final class PDFEditorModel {
     }
 
     /// 같은 도구를 다시 누르면 기본 도구로 돌아간다.
-    /// 글자가 이미 선택돼 있으면 형광펜/밑줄은 그 선택에 바로 적용한다.
     func toggleTool(_ newTool: EditTool) {
-        if newTool == .highlight || newTool == .underline,
-           let selection = pdfView.currentSelection,
-           let text = selection.string?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !text.isEmpty {
-            addMarkup(selection, underline: newTool == .underline)
-            pdfView.setCurrentSelection(nil, animate: false)
-            return
-        }
         setTool(tool == newTool ? .select : newTool)
     }
 
@@ -893,6 +884,7 @@ final class PDFEditorModel {
             pdfView.inkWidth = inkWidth
         case .markup:
             if let color { markupColor = color }
+            pdfView.markupColor = markupColor
         }
     }
 
@@ -909,12 +901,9 @@ final class PDFEditorModel {
             let annotation = AnnotationFactory.makeInk(points: points, color: self.inkColor, width: self.inkWidth)
             self.perform(.addAnnotation(annotation: annotation, entry: entry))
         }
-        pdfView.onMarkup = { [weak self] selection in
-            guard let self else { return }
-            self.addMarkup(selection, underline: self.tool == .underline)
-        }
-        pdfView.onMarkupMiss = { [weak self] in
-            self?.showError("선택한 영역에서 글자를 찾지 못했습니다.\n글자가 있는 문장 위를 드래그하세요. 스캔된 이미지는 형광펜을 칠할 수 없습니다.")
+        pdfView.markupColor = markupColor
+        pdfView.onStraightStroke = { [weak self] page, start, end, underline in
+            self?.addStraightStroke(on: page, from: start, to: end, underline: underline)
         }
         pdfView.onPlaceNote = { [weak self] page, point in
             self?.placeNote(on: page, at: point)
@@ -1026,14 +1015,13 @@ final class PDFEditorModel {
         pdfView.select(annotation, on: page)
     }
 
-    private func addMarkup(_ selection: PDFSelection, underline: Bool) {
-        let pairs = AnnotationFactory.makeMarkup(selection: selection, underline: underline, color: markupColor)
-        let edits: [PageEdit] = pairs.compactMap { page, annotation in
-            guard let entry = entry(for: page) else { return nil }
-            return .addAnnotation(annotation: annotation, entry: entry)
+    /// 드래그 시작점과 끝점을 잇는 형광펜 또는 밑줄.
+    private func addStraightStroke(on page: PDFPage, from start: CGPoint, to end: CGPoint, underline: Bool) {
+        if let entry = entry(for: page),
+           let annotation = AnnotationFactory.makeStraightStroke(
+            from: start, to: end, underline: underline, color: markupColor) {
+            perform(.addAnnotation(annotation: annotation, entry: entry))
         }
-        guard !edits.isEmpty else { return }
-        perform(edits.count == 1 ? edits[0] : .batch(edits))
     }
 
     private func placeNote(on page: PDFPage, at point: CGPoint) {

@@ -129,37 +129,17 @@ enum AnnotationFactory {
 
     // MARK: - 형광펜 / 밑줄
 
-    /// 텍스트 선택 영역을 형광펜 또는 밑줄 주석으로 만든다. 페이지가 여러 장이면 장마다 하나씩.
-    static func makeMarkup(selection: PDFSelection, underline: Bool, color: NSColor) -> [(PDFPage, PDFAnnotation)] {
-        let subtype: PDFAnnotationSubtype = underline ? .underline : .highlight
-        let painted = underline ? color.withAlphaComponent(1) : color.withAlphaComponent(0.45)
-        var result: [(PDFPage, PDFAnnotation)] = []
+    /// 형광펜 두께. 양 끝이 둥근 막대처럼 보이게 굵게 둔다.
+    static let highlightWidth: CGFloat = 20
+    /// 밑줄 두께.
+    static let underlineWidth: CGFloat = 2
 
-        for page in selection.pages {
-            let bounds = selection.bounds(for: page)
-            if bounds.isNull || bounds.isEmpty || bounds.width < 0.5 || bounds.height < 0.5 { continue }
-
-            var quads: [NSValue] = []
-            for line in selection.selectionsByLine() {
-                let rect = line.bounds(for: page)
-                if rect.isNull || rect.isEmpty || rect.width < 0.5 || rect.height < 0.5 { continue }
-                // 주석 영역 원점 기준. 순서는 왼쪽 위, 오른쪽 위, 왼쪽 아래, 오른쪽 아래.
-                let points = [
-                    CGPoint(x: rect.minX - bounds.minX, y: rect.maxY - bounds.minY),
-                    CGPoint(x: rect.maxX - bounds.minX, y: rect.maxY - bounds.minY),
-                    CGPoint(x: rect.minX - bounds.minX, y: rect.minY - bounds.minY),
-                    CGPoint(x: rect.maxX - bounds.minX, y: rect.minY - bounds.minY),
-                ]
-                quads.append(contentsOf: points.map { NSValue(point: $0) })
-            }
-            if quads.isEmpty { continue }
-
-            let annotation = PDFAnnotation(bounds: bounds, forType: subtype, withProperties: nil)
-            annotation.color = painted
-            annotation.quadrilateralPoints = quads
-            result.append((page, annotation))
-        }
-        return result
+    /// 드래그 시작점과 끝점을 잇는 직선. 손글씨처럼 긋고, 결과는 두 점만 남긴다.
+    static func makeStraightStroke(from start: CGPoint, to end: CGPoint, underline: Bool, color: NSColor) -> PDFAnnotation? {
+        if hypot(end.x - start.x, end.y - start.y) < 4 { return nil }
+        let painted = underline ? color.withAlphaComponent(1) : color.withAlphaComponent(0.55)
+        let width = underline ? underlineWidth : highlightWidth
+        return makeInk(points: [start, end], color: painted, width: width)
     }
 
     // MARK: - 메모

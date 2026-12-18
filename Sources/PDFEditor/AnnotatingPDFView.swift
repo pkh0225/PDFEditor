@@ -9,9 +9,9 @@ enum EditTool {
     case text
     /// 마우스로 손글씨 그리기
     case draw
-    /// 글자 위를 드래그해 형광펜
+    /// 마우스로 긋고, 시작점과 끝점을 잇는 굵은 직선으로 보정
     case highlight
-    /// 글자 위를 드래그해 밑줄
+    /// 마우스로 긋고, 시작점과 끝점을 잇는 얇은 직선으로 보정
     case underline
     /// 클릭한 위치에 메모
     case note
@@ -37,13 +37,13 @@ final class AnnotatingPDFView: PDFView {
     /// 새로 그리는 손글씨의 스타일 (모델이 설정)
     var inkColor = AnnotationFactory.defaultInkColor
     var inkWidth = AnnotationFactory.defaultInkWidth
+    /// 형광펜/밑줄 색 (모델이 설정)
+    var markupColor = AnnotationFactory.defaultMarkupColor
 
     var onPlaceText: ((PDFPage, CGPoint) -> Void)?
     var onStroke: ((PDFPage, [CGPoint]) -> Void)?
-    /// 형광펜/밑줄로 칠할 텍스트 선택
-    var onMarkup: ((PDFSelection) -> Void)?
-    /// 글자가 없는 곳을 길게 드래그했을 때
-    var onMarkupMiss: (() -> Void)?
+    /// 시작점과 끝점으로 보정한 형광펜/밑줄. 마지막 값이 밑줄이면 true.
+    var onStraightStroke: ((PDFPage, CGPoint, CGPoint, Bool) -> Void)?
     var onPlaceNote: ((PDFPage, CGPoint) -> Void)?
     var onPlaceStamp: ((PDFPage, CGPoint) -> Void)?
     /// 이미지 크기·회전을 확정할 때: (주석, 페이지, 바꾸기 전, 바꾼 뒤)
@@ -64,8 +64,8 @@ final class AnnotatingPDFView: PDFView {
         /// `originPage`/`original`: 드래그를 시작한 페이지와 영역, `page`: 지금 주석이 올라가 있는 페이지,
         /// `grab`: 주석 왼쪽 아래 모서리에서 마우스를 잡은 지점까지의 거리
         case move(annotation: PDFAnnotation, originPage: PDFPage, original: CGRect, page: PDFPage, grab: CGPoint)
-        /// 형광펜/밑줄: 시작 페이지와 페이지 좌표
-        case markup(page: PDFPage, start: CGPoint)
+        /// 형광펜/밑줄: 시작점과 현재 끝점, 미리보기 선
+        case markup(page: PDFPage, start: CGPoint, end: CGPoint, preview: PDFAnnotation?)
         /// 이미지 모서리: 중심을 기준으로 비율을 유지하며 키운다
         case resize(stamp: ImageStampAnnotation, page: PDFPage, center: CGPoint, startSize: CGSize, startDistance: CGFloat)
         /// 이미지 회전 손잡이
@@ -138,8 +138,7 @@ final class AnnotatingPDFView: PDFView {
 
         case .highlight, .underline:
             if let (page, point) = pagePoint(for: viewPoint) {
-                drag = .markup(page: page, start: point)
-                updateMarkupSelection(from: page, start: point, to: viewPoint)
+                drag = .markup(page: page, start: point, end: point, preview: nil)
             }
 
         case .note:
@@ -243,8 +242,12 @@ final class AnnotatingPDFView: PDFView {
             annotationsChanged(on: page)
             refreshSelectionDisplay()
 
-        case let .markup(page, start):
-            updateMarkupSelection(from: page, start: start, to: viewPoint)
+        case let .markup(page, start, _, preview):
+            let end = convert(viewPoint, to: page)
+            if let preview { page.removeAnnotation(preview) }
+            let next = straightPreview(on: page, from: start, to: end)
+            annotationsChanged(on: page)
+            drag = .markup(page: page, start: start, end: end, preview: next)
 
         case nil:
             super.mouseDragged(with: event)
@@ -277,17 +280,12 @@ final class AnnotatingPDFView: PDFView {
         case let .rotate(stamp, page, _, _, _):
             commitStampEdit(stamp, on: page)
 
-        case let .markup(page, start):
-            let viewPoint = convert(event.locationInWindow, from: nil)
-            updateMarkupSelection(from: page, start: start, to: viewPoint)
-            let selection = currentSelection
-            let text = selection?.string?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            setCurrentSelection(nil, animate: false)
-            if let selection, !text.isEmpty {
-                onMarkup?(selection)
-            } else if hypot(viewPoint.x - convert(start, from: page).x, viewPoint.y - convert(start, from: page).y) > 8 {
-                onMarkupMiss?()
+        case let .markup(page, start, end, preview):
+            if let preview {
+                page.removeAnnotation(preview)
+                annotationsChanged(on: page)
             }
+            onStraightStroke?(page, start, end, tool == .underline)
 
         case nil:
             super.mouseUp(with: event)
@@ -353,8 +351,8 @@ final class AnnotatingPDFView: PDFView {
     override func resetCursorRects() {
         super.resetCursorRects()
         switch tool {
-        case .text, .highlight, .underline: addCursorRect(bounds, cursor: .iBeam)
-        case .draw, .note, .signature, .image: addCursorRect(bounds, cursor: .crosshair)
+        case .text: addCursorRect(bounds, cursor: .iBeam)
+        case .draw, .highlight, .underline, .note, .signature, .image: addCursorRect(bounds, cursor: .crosshair)
         case .select: break
         }
     }
@@ -462,12 +460,12 @@ final class AnnotatingPDFView: PDFView {
         return result
     }
 
-    /// 드래그 구간의 글자를 선택 표시한다.
-    private func updateMarkupSelection(from startPage: PDFPage, start: CGPoint, to viewPoint: CGPoint) {
-        let endPage = page(for: viewPoint, nearest: true) ?? startPage
-        let end = convert(viewPoint, to: endPage)
-        let selection = document?.selection(from: startPage, at: start, to: endPage, at: end)
-        setCurrentSelection(selection, animate: false)
+    /// 시작점과 끝점을 잇는 미리보기 선. 너무 짧으면 그리지 않는다.
+    private func straightPreview(on page: PDFPage, from start: CGPoint, to end: CGPoint) -> PDFAnnotation? {
+        let annotation = AnnotationFactory.makeStraightStroke(
+            from: start, to: end, underline: tool == .underline, color: markupColor)
+        if let annotation { page.addAnnotation(annotation) }
+        return annotation
     }
 
     private func pagePoint(for viewPoint: CGPoint) -> (PDFPage, CGPoint)? {
