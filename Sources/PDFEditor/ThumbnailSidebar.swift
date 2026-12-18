@@ -119,19 +119,23 @@ private struct ThumbnailRow: View {
     @State private var image: NSImage?
 
     var body: some View {
+        // 그림의 원래 크기(840)가 목록 너비를 끌고 가지 않도록, 비율만 가진 빈 칸에 그림을 채운다.
+        let ratio = image.map { $0.size.width / max($0.size.height, 1) } ?? 0.7
         VStack(spacing: 4) {
-            Group {
-                if let image {
-                    Image(nsImage: image)
-                        .resizable()
-                        .scaledToFit()
-                } else {
-                    Rectangle().fill(.quaternary)
-                        .aspectRatio(0.7, contentMode: .fit)
+            Color.clear
+                .aspectRatio(ratio, contentMode: .fit)
+                .overlay {
+                    if let image {
+                        Image(nsImage: image)
+                            .resizable()
+                            .scaledToFit()
+                    } else {
+                        Rectangle().fill(.quaternary)
+                    }
                 }
-            }
-            .frame(maxWidth: 180)
-            .background(.white)
+                // 목록 너비에 맞춰 커지고 작아진다.
+                .frame(maxWidth: .infinity)
+                .background(.white)
             .shadow(color: .black.opacity(0.35), radius: 2, y: 1)
 
             Text("\(number)")
@@ -158,7 +162,8 @@ enum PageThumbnails {
         if page.rotation % 180 != 0 {
             size = CGSize(width: size.height, height: size.width)
         }
-        let targetWidth: CGFloat = 360
+        // 목록을 가장 넓혔을 때(420)도 레티나 화면에서 흐려지지 않을 크기
+        let targetWidth: CGFloat = 840
         let scale = targetWidth / max(size.width, 1)
         let thumbSize = CGSize(width: targetWidth, height: max((size.height * scale).rounded(), 1))
         return page.thumbnail(of: thumbSize, for: .cropBox)
