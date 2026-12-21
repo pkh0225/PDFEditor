@@ -251,6 +251,7 @@ private struct FindBar: View {
     }
 
     private var status: String {
+        if model.isSearching { return "검색 중" }
         if model.findQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return "" }
         if model.findMatchCount == 0 { return "없음" }
         return "\(model.findMatchPosition + 1) / \(model.findMatchCount)"
