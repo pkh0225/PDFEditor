@@ -30,6 +30,7 @@ enum PageEdit {
     case insert(entries: [PageEntry], at: Int)
     case remove(entries: [PageEntry], at: Int)
     case rotate(entry: PageEntry, degrees: Int)
+    case crop(entry: PageEntry, from: CGRect, to: CGRect)
     /// 기울기를 맞춘 페이지로 바꾼다. 실행 취소하면 원래 페이지로 되돌린다.
     case replacePage(entry: PageEntry, from: PDFPage, to: PDFPage)
     /// `from` 위치의 페이지를 `to`(이동 후 최종 인덱스)로 옮긴다.
@@ -50,6 +51,7 @@ enum PageEdit {
         case let .insert(entries, at): return .remove(entries: entries, at: at)
         case let .remove(entries, at): return .insert(entries: entries, at: at)
         case let .rotate(entry, degrees): return .rotate(entry: entry, degrees: -degrees)
+        case let .crop(entry, from, to): return .crop(entry: entry, from: to, to: from)
         case let .replacePage(entry, from, to): return .replacePage(entry: entry, from: to, to: from)
         case let .move(entry, from, to): return .move(entry: entry, from: to, to: from)
         case let .reorder(from, to): return .reorder(from: to, to: from)
@@ -84,6 +86,7 @@ final class PDFEditorModel {
     private(set) var fileURL: URL?
     private(set) var entries: [PageEntry] = []
     var selectedID: PageEntry.ID?
+    var cropTarget: PageEntry?
     /// 썸네일 목록에서 고른 페이지들. 여러 장이면 삭제·회전·이동이 이 페이지들에 적용된다.
     private(set) var selectedIDs: Set<PageEntry.ID> = []
 
@@ -357,6 +360,14 @@ final class PDFEditorModel {
     }
 
     // MARK: - 편집
+
+    /// 페이지의 표시 영역을 바꾸고 실행 취소 기록에 남긴다.
+    func cropPage(_ entry: PageEntry, to bounds: CGRect) {
+        guard entries.contains(where: { $0 === entry }), bounds.width > 1, bounds.height > 1 else { return }
+        let old = entry.page.bounds(for: .cropBox)
+        guard old != bounds else { return }
+        perform(.crop(entry: entry, from: old, to: bounds))
+    }
 
     func rotateRight(_ entry: PageEntry) {
         perform(.rotate(entry: entry, degrees: 90))
@@ -666,6 +677,12 @@ final class PDFEditorModel {
             // 회전 전 선택 표시가 이전 페이지 좌표를 참조하지 않게 한다.
             pdfView.deselectAnnotation()
             entry.page.rotation = ((entry.page.rotation + degrees) % 360 + 360) % 360
+            entry.revision += 1
+            focus = entry
+
+        case let .crop(entry, _, to):
+            pdfView.deselectAnnotation()
+            entry.page.setBounds(to, for: .cropBox)
             entry.revision += 1
             focus = entry
 
