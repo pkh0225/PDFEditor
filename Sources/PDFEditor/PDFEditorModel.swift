@@ -31,6 +31,7 @@ enum PageEdit {
     case remove(entries: [PageEntry], at: Int)
     case rotate(entry: PageEntry, degrees: Int)
     case crop(entry: PageEntry, from: CGRect, to: CGRect)
+    case resize(entry: PageEntry, from: PageBoxes, to: PageBoxes)
     /// 기울기를 맞춘 페이지로 바꾼다. 실행 취소하면 원래 페이지로 되돌린다.
     case replacePage(entry: PageEntry, from: PDFPage, to: PDFPage)
     /// `from` 위치의 페이지를 `to`(이동 후 최종 인덱스)로 옮긴다.
@@ -52,6 +53,7 @@ enum PageEdit {
         case let .remove(entries, at): return .insert(entries: entries, at: at)
         case let .rotate(entry, degrees): return .rotate(entry: entry, degrees: -degrees)
         case let .crop(entry, from, to): return .crop(entry: entry, from: to, to: from)
+        case let .resize(entry, from, to): return .resize(entry: entry, from: to, to: from)
         case let .replacePage(entry, from, to): return .replacePage(entry: entry, from: to, to: from)
         case let .move(entry, from, to): return .move(entry: entry, from: to, to: from)
         case let .reorder(from, to): return .reorder(from: to, to: from)
@@ -62,6 +64,11 @@ enum PageEdit {
         case let .batch(edits): return .batch(edits.reversed().map(\.inverse))
         }
     }
+}
+
+struct PageBoxes {
+    let media: CGRect
+    let crop: CGRect
 }
 
 /// 페이지를 옮길 위치
@@ -87,6 +94,8 @@ final class PDFEditorModel {
     private(set) var entries: [PageEntry] = []
     var selectedID: PageEntry.ID?
     var cropTarget: PageEntry?
+    var resizeTargets: [PageEntry] = []
+    var isResizePresented = false
     /// 썸네일 목록에서 고른 페이지들. 여러 장이면 삭제·회전·이동이 이 페이지들에 적용된다.
     private(set) var selectedIDs: Set<PageEntry.ID> = []
 
@@ -367,6 +376,44 @@ final class PDFEditorModel {
         let old = entry.page.bounds(for: .cropBox)
         guard old != bounds else { return }
         perform(.crop(entry: entry, from: old, to: bounds))
+    }
+
+    func presentPageResize() {
+        resizeTargets = selectedEntries
+        isResizePresented = !resizeTargets.isEmpty
+    }
+
+    /// 선택한 페이지의 용지 크기를 바꾼다.
+    func resizePages(to size: CGSize, fittingContent: Bool) {
+        guard size.width.isFinite, size.height.isFinite, size.width > 1, size.height > 1 else { return }
+        if fittingContent {
+            var edits: [PageEdit] = []
+            for entry in resizeTargets where entries.contains(where: { $0 === entry }) {
+                let page = entry.page
+                let unrotated = page.rotation % 180 == 0 ? size : CGSize(width: size.height, height: size.width)
+                guard let fitted = ImagePageFactory.fittingContent(of: page, to: unrotated) else {
+                    pdfView.prepareScreenStrokes()
+                    showError("페이지 내용을 용지에 맞출 수 없습니다.")
+                    return
+                }
+                edits.append(.replacePage(entry: entry, from: page, to: fitted))
+            }
+            pdfView.prepareScreenStrokes()
+            if !edits.isEmpty { perform(.batch(edits)) }
+            return
+        }
+        let edits: [PageEdit] = resizeTargets.compactMap { entry in
+            guard entries.contains(where: { $0 === entry }) else { return nil }
+            let page = entry.page
+            let crop = page.bounds(for: .cropBox)
+            let old = PageBoxes(media: page.bounds(for: .mediaBox), crop: crop)
+            let unrotated = page.rotation % 180 == 0 ? size : CGSize(width: size.height, height: size.width)
+            let box = CGRect(x: crop.midX - unrotated.width / 2, y: crop.midY - unrotated.height / 2,
+                             width: unrotated.width, height: unrotated.height)
+            guard box != old.media || box != old.crop else { return nil }
+            return .resize(entry: entry, from: old, to: PageBoxes(media: box, crop: box))
+        }
+        if !edits.isEmpty { perform(.batch(edits)) }
     }
 
     func rotateRight(_ entry: PageEntry) {
@@ -683,6 +730,13 @@ final class PDFEditorModel {
         case let .crop(entry, _, to):
             pdfView.deselectAnnotation()
             entry.page.setBounds(to, for: .cropBox)
+            entry.revision += 1
+            focus = entry
+
+        case let .resize(entry, _, to):
+            pdfView.deselectAnnotation()
+            entry.page.setBounds(to.media, for: .mediaBox)
+            entry.page.setBounds(to.crop, for: .cropBox)
             entry.revision += 1
             focus = entry
 

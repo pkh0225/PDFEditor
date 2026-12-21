@@ -63,6 +63,9 @@ struct ContentView: View {
         .sheet(item: Binding(get: { model.cropTarget }, set: { model.cropTarget = $0 })) { entry in
             CropPageSheet(entry: entry, model: model)
         }
+        .sheet(isPresented: Binding(get: { model.isResizePresented }, set: { model.isResizePresented = $0 })) {
+            PageSizeSheet(model: model)
+        }
         .dropDestination(for: URL.self) { urls, _ in
             guard let url = urls.first(where: { $0.pathExtension.lowercased() == "pdf" }) else { return false }
             model.open(url: url)
