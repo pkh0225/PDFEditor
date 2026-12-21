@@ -120,6 +120,8 @@ final class PDFEditorModel {
     /// 찾기 칸에 다시 포커스를 줄 때 증가한다.
     private(set) var findFocusToken = 0
     private(set) var findMatchCount = 0
+    private(set) var isSearching = false
+    @ObservationIgnored private var findTask: Task<Void, Never>?
     /// 0부터 시작하는 현재 일치 위치. 일치가 없으면 0.
     private(set) var findMatchPosition = 0
     @ObservationIgnored private var findMatches: [PDFSelection] = []
@@ -275,6 +277,12 @@ final class PDFEditorModel {
     }
 
     private func load(_ doc: PDFDocument, url: URL?) {
+        findTask?.cancel()
+        isSearching = false
+        findMatches = []
+        findMatchCount = 0
+        findMatchPosition = 0
+        findQuery = ""
         document = doc
         fileURL = url
         entries = (0..<doc.pageCount).compactMap { doc.page(at: $0) }.map(PageEntry.init)
@@ -679,6 +687,9 @@ final class PDFEditorModel {
     private func apply(_ edit: PageEdit) {
         guard let document else { return }
         let result = mutate(edit, document: document)
+        if isFindPresented, !findQuery.isEmpty {
+            refreshFindMatches(resetIndex: true, reveal: false)
+        }
 
         pdfView.layoutDocumentView()
         if isFitToWindow {
@@ -1351,6 +1362,8 @@ final class PDFEditorModel {
     }
 
     func closeFind() {
+        findTask?.cancel()
+        isSearching = false
         isFindPresented = false
         findDidReveal = false
         pdfView.highlightedSelections = nil
@@ -1389,8 +1402,10 @@ final class PDFEditorModel {
 
     /// 입력 중에는 개수와 표시만 갱신한다. 페이지로 이동하면 검색 칸의 글자 입력이 끊긴다.
     private func refreshFindMatches(resetIndex: Bool, reveal: Bool) {
+        findTask?.cancel()
         let query = findQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let document, !query.isEmpty else {
+            isSearching = false
             findMatches = []
             findMatchCount = 0
             findMatchPosition = 0
@@ -1398,8 +1413,31 @@ final class PDFEditorModel {
             pdfView.highlightedSelections = nil
             return
         }
-        // 복사해 두지 않으면 한 곳을 보여주는 순간 나머지 검색 결과가 그 위치로 묶인다.
-        findMatches = PDFTextSearch.selections(in: document, query: query)
+        isSearching = true
+        findMatches = []
+        findMatchCount = 0
+        pdfView.highlightedSelections = nil
+        findTask = Task { @MainActor [weak self] in
+            // 입력이 이어지면 앞선 검색은 취소한다.
+            try? await Task.sleep(for: .milliseconds(180))
+            guard !Task.isCancelled, let self else { return }
+            var matches: [PDFSelection] = []
+            for index in 0..<document.pageCount {
+                guard !Task.isCancelled, self.document === document else { return }
+                if let page = document.page(at: index) {
+                    matches += PDFTextSearch.selections(on: page, query: query)
+                }
+                // PDFKit 객체는 주 스레드에서 다루고 페이지 사이에 화면 갱신을 허용한다.
+                await Task.yield()
+            }
+            guard !Task.isCancelled, self.document === document else { return }
+            self.isSearching = false
+            self.findMatches = matches
+            self.publishFindMatches(resetIndex: resetIndex, reveal: reveal)
+        }
+    }
+
+    private func publishFindMatches(resetIndex: Bool, reveal: Bool) {
         findMatchCount = findMatches.count
         if findMatches.isEmpty {
             findMatchPosition = 0
@@ -1454,10 +1492,30 @@ final class PDFEditorModel {
     // MARK: - 페이지를 이미지로 저장
 
     /// 썸네일로 페이지를 고른 뒤, 선택한 페이지를 JPG 파일로 저장한다.
+    private func prepareExportPreviews(for document: PDFDocument, then: @escaping ([NSImage]) -> Void) {
+        let pages = entries
+        Task { @MainActor [weak self] in
+            var previews: [NSImage] = []
+            for entry in pages {
+                guard let self, self.document === document else { return }
+                previews.append(PageThumbnails.image(for: entry))
+                await Task.yield()
+            }
+            guard self?.document === document else { return }
+            then(previews)
+        }
+    }
+
     func exportPagesAsImages() {
         guard let document, document.pageCount > 0 else { return }
+        prepareExportPreviews(for: document) { [weak self] previews in
+            self?.exportImages(document: document, previews: previews)
+        }
+    }
+
+    private func exportImages(document: PDFDocument, previews: [NSImage]) {
+        guard self.document === document, document.pageCount > 0 else { return }
         let fileName = fileURL?.deletingPathExtension().lastPathComponent ?? "제목 없음"
-        let previews = entries.map { PageThumbnails.image(for: $0) }
         guard let indices = PDFPagePicker.run(
             document: document,
             fileName: fileName,
@@ -1502,57 +1560,62 @@ final class PDFEditorModel {
             }
         }
 
-        var failed: [String] = []
-        var skipped = 0
-        for (index, originalDestination) in zip(indices, destinations) {
-            var destination = originalDestination
-            if fileManager.fileExists(atPath: destination.path) {
-                switch conflictAction {
-                case .skip:
-                    skipped += 1
+        Task { @MainActor [self] in
+            var failed: [String] = []
+            var skipped = 0
+            for (index, originalDestination) in zip(indices, destinations) {
+                guard self.document === document else { return }
+                await Task.yield()
+                var destination = originalDestination
+                if fileManager.fileExists(atPath: destination.path) {
+                    switch conflictAction {
+                    case .skip:
+                        skipped += 1
+                        continue
+                    case .rename:
+                        let stem = destination.deletingPathExtension().lastPathComponent
+                        var suffix = 2
+                        repeat {
+                            destination = directory.appendingPathComponent("\(stem)_\(suffix).jpg")
+                            suffix += 1
+                        } while fileManager.fileExists(atPath: destination.path)
+                    case .overwrite:
+                        break
+                    }
+                }
+                guard let page = document.page(at: index), let data = Self.jpegData(of: page) else {
+                    failed.append("\(index + 1)페이지")
                     continue
-                case .rename:
-                    let stem = destination.deletingPathExtension().lastPathComponent
-                    var suffix = 2
-                    repeat {
-                        destination = directory.appendingPathComponent("\(stem)_\(suffix).jpg")
-                        suffix += 1
-                    } while fileManager.fileExists(atPath: destination.path)
-                case .overwrite:
-                    break
+                }
+                do {
+                    try data.write(to: destination, options: .atomic)
+                }
+                catch {
+                    failed.append("\(index + 1)페이지")
                 }
             }
-            guard let page = document.page(at: index), let data = Self.jpegData(of: page) else {
-                failed.append("\(index + 1)페이지")
-                continue
+            guard self.document === document else { return }
+            pdfView.prepareScreenStrokes()
+            let savedCount = indices.count - failed.count - skipped
+            if failed.isEmpty {
+                let alert = NSAlert()
+                alert.alertStyle = .informational
+                alert.messageText = "이미지 저장이 완료되었습니다"
+                alert.informativeText = savedCount == 1
+                    ? "1개 파일을 저장했습니다.\n\(directory.path)"
+                    : "\(savedCount)개 파일을 저장했습니다.\n\(directory.path)"
+                if skipped > 0 {
+                    alert.informativeText += "\n\(skipped)개 파일을 건너뛰었습니다."
+                }
+                alert.addButton(withTitle: "폴더 열기")
+                let close = alert.addButton(withTitle: "닫기")
+                close.keyEquivalent = "\u{1b}"
+                if alert.runModal() == .alertFirstButtonReturn {
+                    NSWorkspace.shared.open(directory)
+                }
+            } else {
+                showError("\(savedCount)개 파일을 저장했습니다.\n건너뜀: \(skipped)개\n저장하지 못한 페이지: " + failed.joined(separator: ", "))
             }
-            do {
-                try data.write(to: destination, options: .atomic)
-            }
-            catch {
-                failed.append("\(index + 1)페이지")
-            }
-        }
-        pdfView.prepareScreenStrokes()
-        let savedCount = indices.count - failed.count - skipped
-        if failed.isEmpty {
-            let alert = NSAlert()
-            alert.alertStyle = .informational
-            alert.messageText = "이미지 저장이 완료되었습니다"
-            alert.informativeText = savedCount == 1
-                ? "1개 파일을 저장했습니다.\n\(directory.path)"
-                : "\(savedCount)개 파일을 저장했습니다.\n\(directory.path)"
-            if skipped > 0 {
-                alert.informativeText += "\n\(skipped)개 파일을 건너뛰었습니다."
-            }
-            alert.addButton(withTitle: "폴더 열기")
-            let close = alert.addButton(withTitle: "닫기")
-            close.keyEquivalent = "\u{1b}"
-            if alert.runModal() == .alertFirstButtonReturn {
-                NSWorkspace.shared.open(directory)
-            }
-        } else {
-            showError("\(savedCount)개 파일을 저장했습니다.\n건너뜀: \(skipped)개\n저장하지 못한 페이지: " + failed.joined(separator: ", "))
         }
     }
 
@@ -1600,8 +1663,14 @@ final class PDFEditorModel {
     /// 고른 페이지만 새 PDF 파일로 저장한다. 원본은 바뀌지 않는다.
     func exportPagesAsPDF() {
         guard let document, document.pageCount > 0 else { return }
+        prepareExportPreviews(for: document) { [weak self] previews in
+            self?.exportPDF(document: document, previews: previews)
+        }
+    }
+
+    private func exportPDF(document: PDFDocument, previews: [NSImage]) {
+        guard self.document === document, document.pageCount > 0 else { return }
         let fileName = fileURL?.deletingPathExtension().lastPathComponent ?? "제목 없음"
-        let previews = entries.map { PageThumbnails.image(for: $0) }
         guard let indices = PDFPagePicker.run(
             document: document,
             fileName: fileName,

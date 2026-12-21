@@ -9,7 +9,17 @@ enum PDFTextSearch {
 
         var results: [PDFSelection] = []
         for index in 0..<document.pageCount {
-            guard let page = document.page(at: index), let text = page.string, !text.isEmpty else { continue }
+            guard let page = document.page(at: index) else { continue }
+            results += selections(on: page, query: query)
+        }
+        return results
+    }
+
+    static func selections(on page: PDFPage, query: String) -> [PDFSelection] {
+        let needle = normalize(query).text
+        guard !needle.isEmpty, let text = page.string, !text.isEmpty else { return [] }
+        var results: [PDFSelection] = []
+        do {
             let normalized = normalize(text)
             var from = normalized.text.startIndex
             while from < normalized.text.endIndex,

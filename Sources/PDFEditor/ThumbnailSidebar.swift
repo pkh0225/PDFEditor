@@ -178,10 +178,10 @@ private struct ThumbnailRow: View {
         .contentShape(Rectangle())
         // 회전 등으로 revision이 바뀌면 썸네일을 다시 그린다.
         .task(id: entry.revision) {
-            let rendered = PageThumbnails.image(for: entry.page)
-            entry.thumbnail = rendered
-            entry.thumbnailRevision = entry.revision
-            image = rendered
+            // 목록 배치가 끝난 뒤 필요한 썸네일만 생성한다.
+            await Task.yield()
+            guard !Task.isCancelled else { return }
+            image = PageThumbnails.image(for: entry)
         }
     }
 }
