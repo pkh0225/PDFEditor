@@ -1,117 +1,261 @@
 import AppKit
 import SwiftUI
 
+private struct DocumentWindowContent: View {
+    let model: PDFEditorModel
+    let onTitle: (String) -> Void
 
-struct PDFEditorApp: App {
-    @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
-    private let model = PDFEditorModel.shared
-
-    var body: some Scene {
-        Window("PDF 편집기", id: "main") {
-            ContentView(model: model)
-        }
-        .defaultSize(width: 1100, height: 760)
-        .commands {
-            AboutCommands()
-            CommandGroup(replacing: .newItem) {
-                Button("새 PDF 만들기") { model.newBlankDocument() }
-                    .keyboardShortcut("n")
-                Button("열기…") { model.presentOpenPanel() }
-                    .keyboardShortcut("o")
-            }
-            CommandGroup(replacing: .saveItem) {
-                Button("저장") { model.save() }
-                    .keyboardShortcut("s")
-                    .disabled(!model.canSave)
-                Button("새 이름으로 저장…") { model.saveAs() }
-                    .keyboardShortcut("s", modifiers: [.command, .shift])
-                    .disabled(model.document == nil)
-                Button("페이지를 이미지로 저장…") { model.exportPagesAsImages() }
-                    .keyboardShortcut("e", modifiers: [.command, .shift])
-                    .disabled(model.document == nil)
-                Button("선택한 페이지를 PDF로 저장…") { model.exportPagesAsPDF() }
-                    .keyboardShortcut("e")
-                    .disabled(model.document == nil)
-                Button("PDF 자동 분할…") {
-                    NotificationCenter.default.post(name: .showPDFSplit, object: nil)
-                }
-                .disabled(model.document == nil)
-                Button("용량 줄여 저장…") { model.saveCompressed() }
-                    .disabled(model.document == nil)
-            }
-            CommandGroup(after: .pasteboard) {
-                Button("텍스트 복사") { model.copySelectedText() }
-                    .disabled(model.document == nil)
-                Button("찾기…") { model.presentFind() }
-                    .keyboardShortcut("f")
-                    .disabled(model.document == nil)
-                Button("다음 찾기") { model.findNext() }
-                    .keyboardShortcut("g")
-                    .disabled(model.document == nil)
-                Button("이전 찾기") { model.findPrevious() }
-                    .keyboardShortcut("g", modifiers: [.command, .shift])
-                    .disabled(model.document == nil)
-            }
-            CommandGroup(replacing: .printItem) {
-                Button("인쇄…") { model.printDocument() }
-                    .keyboardShortcut("p")
-                    .disabled(model.document == nil)
-            }
-            CommandGroup(replacing: .undoRedo) {
-                Button("실행 취소") { model.undo() }
-                    .keyboardShortcut("z")
-                    .disabled(!model.canUndo)
-                Button("다시 실행") { model.redo() }
-                    .keyboardShortcut("z", modifiers: [.command, .shift])
-                    .disabled(!model.canRedo)
-            }
-        }
-
-        Window("PDFEditor 정보", id: "about") {
-            AboutView()
-        }
-        .windowResizability(.contentSize)
-    }
-}
-
-private struct AboutCommands: Commands {
-    @Environment(\.openWindow) private var openWindow
-
-    var body: some Commands {
-        CommandGroup(replacing: .appInfo) {
-            Button("PDFEditor 정보") {
-                openWindow(id: "about")
-            }
-        }
+    var body: some View {
+        ContentView(model: model)
+            .onChange(of: model.title, initial: true) { _, title in onTitle(title) }
     }
 }
 
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate {
+private final class DocumentWindowController: NSWindowController {
+    let model = PDFEditorModel()
+
+    init(delegate: DocumentCoordinator) {
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1100, height: 760),
+                              styleMask: [.titled, .closable, .miniaturizable, .resizable],
+                              backing: .buffered, defer: false)
+        super.init(window: window)
+        window.title = model.title
+        window.minSize = NSSize(width: 720, height: 420)
+        window.tabbingIdentifier = "PDFEditorDocument"
+        window.tabbingMode = .preferred
+        window.isReleasedWhenClosed = false
+        window.delegate = delegate
+        window.contentView = NSHostingView(rootView: DocumentWindowContent(model: model, onTitle: { [weak window] title in
+            window?.title = title
+        }))
+        if let saved = UserDefaults.standard.string(forKey: "PDFEditorWindowFrame") {
+            window.setFrame(NSRectFromString(saved), display: false)
+            // 연결된 화면 밖에 저장된 창은 화면 가운데로 옮긴다.
+            if !NSScreen.screens.contains(where: { $0.visibleFrame.intersects(window.frame) }) { window.center() }
+        }
+        else {
+            window.center()
+        }
+        model.onNewRequested = { [weak delegate, weak window] in delegate?.newDocument(in: window) }
+        model.onOpenRequested = { [weak delegate, weak window] url in delegate?.open(url, in: window) }
+    }
+
+    required init?(coder: NSCoder) { nil }
+}
+
+private final class MenuAction: NSObject {
+    let run: @MainActor () -> Void
+    init(_ run: @escaping @MainActor () -> Void) { self.run = run }
+}
+
+@MainActor
+final class DocumentCoordinator: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemValidation {
+    private var controllers: [DocumentWindowController] = []
+    private var aboutWindow: NSWindow?
+
+    private var active: DocumentWindowController? {
+        controllers.first { $0.window === NSApp.keyWindow }
+            ?? controllers.first { $0.window === NSApp.mainWindow }
+            ?? controllers.last
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
+        installMenu()
         NSApp.activate(ignoringOtherApps: true)
         Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(500))
-            PDFEditorModel.shared.offerRecovery()
+            for id in RecoveryStore.availableIDs() {
+                let controller = DocumentWindowController(delegate: self)
+                controller.model.offerRecovery(id)
+                if controller.model.document != nil { show(controller, in: active?.window) }
+            }
+            if controllers.isEmpty { newTab(in: nil) }
         }
     }
 
-    // Finder에서 PDF를 더블클릭/드롭해 열 때
     func application(_ application: NSApplication, open urls: [URL]) {
-        if let url = urls.first(where: { $0.pathExtension.lowercased() == "pdf" }) {
-            PDFEditorModel.shared.open(url: url)
+        for url in urls where url.pathExtension.lowercased() == "pdf" { open(url, in: active?.window) }
+    }
+
+    private func show(_ controller: DocumentWindowController, in anchor: NSWindow?) {
+        guard let window = controller.window else { return }
+        controllers.append(controller)
+        if let anchor, controllers.contains(where: { $0.window === anchor }), anchor !== window {
+            anchor.addTabbedWindow(window, ordered: .above)
+        }
+        controller.showWindow(nil)
+        window.makeKeyAndOrderFront(nil)
+        refreshFitAfterShowing(window)
+    }
+
+    func windowDidBecomeKey(_ notification: Notification) {
+        if let window = notification.object as? NSWindow { refreshFitAfterShowing(window) }
+    }
+
+    private func refreshFitAfterShowing(_ window: NSWindow) {
+        DispatchQueue.main.async { [weak self, weak window] in
+            guard let self, let window,
+                  let controller = self.controllers.first(where: { $0.window === window }),
+                  controller.model.isFitToWindow else { return }
+            window.contentView?.layoutSubtreeIfNeeded()
+            controller.model.prepareInitialDisplay()
         }
     }
 
-    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
-        true
+    func newTab(in anchor: NSWindow?) {
+        show(DocumentWindowController(delegate: self), in: anchor)
     }
+
+    func newDocument(in anchor: NSWindow?) {
+        if let existing = controllers.first(where: { $0.window === anchor }), existing.model.document == nil {
+            existing.model.newBlankDocument()
+            existing.window?.makeKeyAndOrderFront(nil)
+            return
+        }
+        let controller = DocumentWindowController(delegate: self)
+        controller.model.newBlankDocument()
+        if controller.model.document != nil { show(controller, in: anchor) }
+    }
+
+    func open(_ url: URL, in anchor: NSWindow?) {
+        if let existing = controllers.first(where: { $0.window === anchor }), existing.model.document == nil {
+            existing.model.open(url: url)
+            existing.window?.makeKeyAndOrderFront(nil)
+            return
+        }
+        let controller = DocumentWindowController(delegate: self)
+        controller.model.open(url: url)
+        if controller.model.document != nil { show(controller, in: anchor) }
+    }
+
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        guard let controller = controllers.first(where: { $0.window === sender }) else { return true }
+        return controller.model.confirmDiscardIfNeeded()
+    }
+
+    func windowDidResize(_ notification: Notification) { rememberFrame(notification) }
+    func windowDidMove(_ notification: Notification) { rememberFrame(notification) }
+
+    private func rememberFrame(_ notification: Notification) {
+        guard let window = notification.object as? NSWindow,
+              controllers.contains(where: { $0.window === window }) else { return }
+        UserDefaults.standard.set(NSStringFromRect(window.frame), forKey: "PDFEditorWindowFrame")
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        guard let window = notification.object as? NSWindow,
+              let controller = controllers.first(where: { $0.window === window }) else { return }
+        if controller.model.isEdited { controller.model.clearRecoveryAfterDiscard() }
+        controllers.removeAll { $0 === controller }
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        let model = PDFEditorModel.shared
-        guard model.confirmDiscardIfNeeded() else { return .terminateCancel }
-        if model.isEdited { model.clearRecoveryAfterDiscard() }
+        for controller in controllers {
+            guard controller.model.confirmDiscardIfNeeded() else { return .terminateCancel }
+        }
+        for controller in controllers where controller.model.isEdited { controller.model.clearRecoveryAfterDiscard() }
         return .terminateNow
+    }
+
+    @objc private func invoke(_ item: NSMenuItem) {
+        (item.representedObject as? MenuAction)?.run()
+    }
+
+    func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        switch menuItem.title {
+        case "저장": return active?.model.canSave == true
+        case "실행 취소": return active?.model.canUndo == true
+        case "다시 실행": return active?.model.canRedo == true
+        case "새 이름으로 저장…", "페이지를 이미지로 저장…", "선택한 페이지를 PDF로 저장…",
+             "PDF 자동 분할…", "용량 줄여 저장…", "인쇄…", "찾기…", "다음 찾기", "이전 찾기":
+            return active?.model.document != nil
+        default: return true
+        }
+    }
+
+    private func item(_ title: String, key: String = "", modifiers: NSEvent.ModifierFlags = [.command],
+                      action: @escaping @MainActor () -> Void) -> NSMenuItem {
+        let item = NSMenuItem(title: title, action: #selector(invoke(_:)), keyEquivalent: key)
+        item.target = self
+        item.keyEquivalentModifierMask = modifiers
+        item.representedObject = MenuAction(action)
+        return item
+    }
+
+    private func installMenu() {
+        let main = NSMenu()
+        func menu(_ title: String) -> NSMenu {
+            let root = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+            let submenu = NSMenu(title: title)
+            root.submenu = submenu
+            main.addItem(root)
+            return submenu
+        }
+        let app = menu("PDF 편집기")
+        app.addItem(item("PDFEditor 정보") { [weak self] in self?.showAbout() })
+        app.addItem(.separator())
+        app.addItem(item("PDF 편집기 종료", key: "q") { NSApp.terminate(nil) })
+        let file = menu("파일")
+        file.addItem(item("새 PDF 만들기", key: "n") { [weak self] in self?.newDocument(in: self?.active?.window) })
+        file.addItem(item("새 탭", key: "t") { [weak self] in self?.newTab(in: self?.active?.window) })
+        file.addItem(item("새 창", key: "n", modifiers: [.command, .shift]) { [weak self] in self?.newTab(in: nil) })
+        file.addItem(item("열기…", key: "o") { [weak self] in self?.active?.model.presentOpenPanel() })
+        file.addItem(item("탭 닫기", key: "w") { [weak self] in self?.active?.window?.performClose(nil) })
+        file.addItem(.separator())
+        file.addItem(item("저장", key: "s") { [weak self] in self?.active?.model.save() })
+        file.addItem(item("새 이름으로 저장…", key: "s", modifiers: [.command, .shift]) { [weak self] in self?.active?.model.saveAs() })
+        file.addItem(item("페이지를 이미지로 저장…", key: "e", modifiers: [.command, .shift]) { [weak self] in self?.active?.model.exportPagesAsImages() })
+        file.addItem(item("선택한 페이지를 PDF로 저장…", key: "e") { [weak self] in self?.active?.model.exportPagesAsPDF() })
+        file.addItem(item("PDF 자동 분할…") { [weak self] in
+            if let model = self?.active?.model { NotificationCenter.default.post(name: .showPDFSplit, object: model) }
+        })
+        file.addItem(item("용량 줄여 저장…") { [weak self] in self?.active?.model.saveCompressed() })
+        file.addItem(item("인쇄…", key: "p") { [weak self] in self?.active?.model.printDocument() })
+        let edit = menu("편집")
+        edit.addItem(item("실행 취소", key: "z") { [weak self] in self?.active?.model.undo() })
+        edit.addItem(item("다시 실행", key: "z", modifiers: [.command, .shift]) { [weak self] in self?.active?.model.redo() })
+        edit.addItem(.separator())
+        for (title, selector, key) in [("오려두기", "cut:", "x"), ("복사", "copy:", "c"), ("붙여넣기", "paste:", "v"), ("전체 선택", "selectAll:", "a")] {
+            let item = NSMenuItem(title: title, action: NSSelectorFromString(selector), keyEquivalent: key)
+            edit.addItem(item)
+        }
+        edit.addItem(item("찾기…", key: "f") { [weak self] in self?.active?.model.presentFind() })
+        edit.addItem(item("다음 찾기", key: "g") { [weak self] in self?.active?.model.findNext() })
+        edit.addItem(item("이전 찾기", key: "g", modifiers: [.command, .shift]) { [weak self] in self?.active?.model.findPrevious() })
+        let windows = menu("윈도우")
+        windows.addItem(item("다음 탭", key: "]", modifiers: [.command, .shift]) { [weak self] in self?.cycleTab(1) })
+        windows.addItem(item("이전 탭", key: "[", modifiers: [.command, .shift]) { [weak self] in self?.cycleTab(-1) })
+        windows.addItem(item("탭을 새 창으로 이동") { [weak self] in self?.detachTab() })
+        windows.addItem(item("탭 막대 표시/숨기기") { [weak self] in self?.active?.window?.toggleTabBar(nil) })
+        NSApp.mainMenu = main
+        NSApp.windowsMenu = windows
+    }
+
+    private func cycleTab(_ direction: Int) {
+        guard let window = active?.window, let tabs = window.tabbedWindows,
+              let index = tabs.firstIndex(where: { $0 === window }), tabs.count > 1 else { return }
+        tabs[(index + direction + tabs.count) % tabs.count].makeKeyAndOrderFront(nil)
+    }
+
+    private func detachTab() {
+        guard let window = active?.window, let group = window.tabGroup, group.windows.count > 1 else { return }
+        group.removeWindow(window)
+        window.makeKeyAndOrderFront(nil)
+    }
+
+    private func showAbout() {
+        if aboutWindow == nil {
+            let window = NSWindow(contentViewController: NSHostingController(rootView: AboutView()))
+            window.title = "PDFEditor 정보"
+            window.styleMask = [.titled, .closable]
+            window.isReleasedWhenClosed = false
+            window.center()
+            aboutWindow = window
+        }
+        aboutWindow?.makeKeyAndOrderFront(nil)
     }
 }
