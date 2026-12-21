@@ -14,7 +14,9 @@ struct ThumbnailSidebar: View {
                 set: { model.userSelected($0) }
             )) {
                 ForEach(Array(model.entries.enumerated()), id: \.element.id) { index, entry in
-                    ThumbnailRow(entry: entry, number: index + 1)
+                    ThumbnailRow(entry: entry, number: index + 1,
+                                 isCurrent: model.selectedID == entry.id,
+                                 isSelected: model.selectedIDs.contains(entry.id))
                         .tag(entry.id)
                         .featureTooltip("\(index + 1)페이지\n클릭해서 이동합니다. ⌘클릭으로 추가 선택, ⇧클릭으로 범위 선택, 우클릭으로 편집 메뉴를 엽니다.")
                         .contextMenu { contextMenu(for: entry, index: index) }
@@ -132,31 +134,44 @@ struct ThumbnailSidebar: View {
 private struct ThumbnailRow: View {
     let entry: PageEntry
     let number: Int
+    let isCurrent: Bool
+    let isSelected: Bool
 
     @State private var image: NSImage?
 
     var body: some View {
         // 회전으로 그림 비율이 바뀌어도 목록 행의 높이는 유지한다.
         VStack(spacing: 4) {
-            ZStack {
-                Color.clear
+            GeometryReader { geometry in
+                let box = entry.page.bounds(for: .cropBox).size
+                let pageSize = entry.page.rotation % 180 == 0 ? box : CGSize(width: box.height, height: box.width)
+                let scale = min(max(geometry.size.width - 6, 1) / max(pageSize.width, 1),
+                                max(geometry.size.height - 6, 1) / max(pageSize.height, 1))
+                let size = CGSize(width: max(pageSize.width, 1) * scale, height: max(pageSize.height, 1) * scale)
+                ZStack {
+                    Rectangle().fill(.white)
                     if let image {
-                        Image(nsImage: image)
-                            .resizable()
-                            .scaledToFit()
-                            .padding(3)
-                    } else {
-                        Rectangle().fill(.quaternary)
+                        Image(nsImage: image).resizable().scaledToFit()
                     }
+                }
+                .frame(width: size.width, height: size.height)
+                .overlay {
+                    Rectangle().strokeBorder(isCurrent ? Color.accentColor : isSelected ? Color.accentColor.opacity(0.65) : .clear,
+                                             lineWidth: isCurrent ? 3 : 2)
+                }
+                .shadow(color: .black.opacity(0.35), radius: 2, y: 1)
+                .position(x: geometry.size.width / 2, y: geometry.size.height / 2)
             }
             .frame(height: 180)
             .frame(maxWidth: .infinity)
-            .background(.white)
-            .shadow(color: .black.opacity(0.35), radius: 2, y: 1)
 
             Text("\(number)")
                 .font(.caption)
-                .foregroundStyle(.secondary)
+                .fontWeight(isCurrent ? .bold : .regular)
+                .foregroundStyle(isCurrent ? Color.white : Color.secondary)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 2)
+                .background(isCurrent ? Color.accentColor : .clear, in: Capsule())
         }
         .frame(maxWidth: .infinity)
         .padding(.vertical, 6)

@@ -109,6 +109,9 @@ struct DetailToolbar: View {
             iconButton("crop", help: "페이지 자르기\n현재 페이지에서 표시할 영역을 고릅니다.") {
                 if let index = model.selectedIndex { model.cropTarget = model.entries[index] }
             }
+            iconButton("aspectratio", help: "페이지 크기 변경\n선택한 페이지의 용지 크기와 방향을 바꿉니다.") {
+                model.presentPageResize()
+            }
         }
     }
 
