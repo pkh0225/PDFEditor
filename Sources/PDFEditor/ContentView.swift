@@ -60,6 +60,9 @@ struct ContentView: View {
         }
         .frame(minWidth: 720, minHeight: 420)
         .navigationTitle(model.title)
+        .sheet(item: Binding(get: { model.cropTarget }, set: { model.cropTarget = $0 })) { entry in
+            CropPageSheet(entry: entry, model: model)
+        }
         .dropDestination(for: URL.self) { urls, _ in
             guard let url = urls.first(where: { $0.pathExtension.lowercased() == "pdf" }) else { return false }
             model.open(url: url)

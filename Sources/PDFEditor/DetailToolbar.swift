@@ -106,6 +106,9 @@ struct DetailToolbar: View {
                 model.straightenSelectedPages()
             }
             .disabled(model.isStraightening)
+            iconButton("crop", help: "페이지 자르기\n현재 페이지에서 표시할 영역을 고릅니다.") {
+                if let index = model.selectedIndex { model.cropTarget = model.entries[index] }
+            }
         }
     }
 
