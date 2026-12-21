@@ -112,6 +112,15 @@ struct DetailToolbar: View {
             iconButton("aspectratio", help: "페이지 크기 변경\n선택한 페이지의 용지 크기와 방향을 바꿉니다.") {
                 model.presentPageResize()
             }
+            Menu {
+                Button("워터마크…") { model.decorationMode = .watermark }
+                Button("페이지 번호…") { model.decorationMode = .number }
+            } label: {
+                Image(systemName: "number.square")
+            }
+            .menuStyle(.borderlessButton)
+            .fixedSize()
+            .featureTooltip("워터마크와 페이지 번호\n여러 페이지에 글자나 번호를 추가합니다.")
         }
     }
 

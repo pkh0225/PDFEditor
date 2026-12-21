@@ -96,6 +96,27 @@ final class PDFEditorModel {
     var cropTarget: PageEntry?
     var resizeTargets: [PageEntry] = []
     var isResizePresented = false
+    var decorationMode: PageDecorationMode?
+
+    func addPageDecoration(_ mode: PageDecorationMode, text: String, size: CGFloat, opacity: Double,
+                           start: Int, allPages: Bool) {
+        let targets = allPages ? entries : selectedEntries
+        guard !targets.isEmpty, size > 0 else { return }
+        let edits: [PageEdit] = targets.enumerated().compactMap { offset, entry in
+            let label = mode == .number ? String(start + offset) : text
+            guard !label.isEmpty else { return nil }
+            let page = entry.page
+            let box = page.bounds(for: .cropBox)
+            let measured = AnnotationFactory.textBounds(for: label, topLeft: .zero, fontSize: size)
+            let x = box.midX - measured.width / 2
+            let top = mode == .watermark ? box.midY + measured.height / 2 : box.minY + 24 + measured.height
+            let annotation = AnnotationFactory.makeText(label, topLeft: CGPoint(x: x, y: top), in: page,
+                                                        color: .black, fontSize: size)
+            annotation.setValue(NSNumber(value: opacity), forAnnotationKey: PDFAnnotationKey(rawValue: "CA"))
+            return .addAnnotation(annotation: annotation, entry: entry)
+        }
+        if !edits.isEmpty { perform(.batch(edits)) }
+    }
     /// 썸네일 목록에서 고른 페이지들. 여러 장이면 삭제·회전·이동이 이 페이지들에 적용된다.
     private(set) var selectedIDs: Set<PageEntry.ID> = []
 

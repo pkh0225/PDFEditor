@@ -23,6 +23,7 @@ struct PDFKitView: NSViewRepresentable {
 
 struct ContentView: View {
     let model: PDFEditorModel
+    @State private var showSplit = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -66,6 +67,18 @@ struct ContentView: View {
         .sheet(isPresented: Binding(get: { model.isResizePresented }, set: { model.isResizePresented = $0 })) {
             PageSizeSheet(model: model)
         }
+        .sheet(item: Binding(get: { model.decorationMode }, set: { model.decorationMode = $0 })) { mode in
+            PageDecorationSheet(model: model, mode: mode)
+        }
+        .sheet(isPresented: $showSplit) {
+            if let document = model.document {
+                SplitPDFSheet(document: document, name: model.fileURL?.deletingPathExtension().lastPathComponent ?? "제목 없음",
+                              sourceURL: model.fileURL)
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .showPDFSplit)) { _ in
+            if model.document != nil { showSplit = true }
+        }
         .dropDestination(for: URL.self) { urls, _ in
             guard let url = urls.first(where: { $0.pathExtension.lowercased() == "pdf" }) else { return false }
             model.open(url: url)
@@ -103,6 +116,11 @@ struct ContentView: View {
                 }
                 .disabled(model.document == nil)
                 .featureTooltip("선택한 페이지를 PDF로 저장 (⌘E)\n고른 페이지만 새 PDF 파일로 저장합니다.")
+                Button { showSplit = true } label: {
+                    Label("자동 분할", systemImage: "scissors")
+                }
+                .disabled(model.document == nil)
+                .featureTooltip("PDF 자동 분할\n지정한 페이지 수마다 새 PDF를 만듭니다.")
         }
         .buttonStyle(.borderless)
         .padding(.horizontal, 14)
