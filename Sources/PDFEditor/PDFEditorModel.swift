@@ -173,6 +173,8 @@ final class PDFEditorModel {
     private(set) var scaleFactor: CGFloat = 1
     /// 창 너비에 맞춰 자동으로 채우는 보기 중인가 (기본값)
     private(set) var isFitToWindow = true
+    @ObservationIgnored private var lastFitViewWidth: CGFloat = 0
+    @ObservationIgnored private var fitScale: CGFloat = 0
     /// 글자 기울기를 맞추는 중인가. 그동안 같은 버튼을 다시 누르지 못하게 한다.
     private(set) var isStraightening = false
     /// 기울기를 맞추는 동안 화면에 보여줄 문구.
@@ -215,13 +217,13 @@ final class PDFEditorModel {
     // MARK: - 초기화
 
     init() {
-        pdfView.autoScales = true
+        pdfView.autoScales = false
         pdfView.displayMode = .singlePageContinuous
         pdfView.displayDirection = .vertical
         pdfView.displaysPageBreaks = true
         pdfView.backgroundColor = .underPageBackgroundColor
         // 고해상도 스캔(수천 pt)도 창에 맞출 수 있게 최소 배율을 낮춘다.
-        pdfView.minScaleFactor = 0.02
+        pdfView.minScaleFactor = 0.001
         pdfView.maxScaleFactor = 8
         pdfView.postsFrameChangedNotifications = true
         configureAnnotationCallbacks()
@@ -256,6 +258,13 @@ final class PDFEditorModel {
     /// 맞춤 적용으로 생긴 알림(조금 늦게 도착하는 경우 포함)은 무시한다.
     private func pdfScaleChanged() {
         let newScale = pdfView.scaleFactor
+        if isFitToWindow, !applyingFit {
+            if abs(newScale - fitScale) > 0.0001, fitScale > 0 {
+                // PDFKit 배치 과정에서 바뀐 배율을 다음 화면 주기에 복원한다.
+                DispatchQueue.main.async { [weak self] in self?.applyFitScale(force: true) }
+            }
+            return
+        }
         if applyingFit {
             scaleFactor = newScale
             return
@@ -319,6 +328,8 @@ final class PDFEditorModel {
     }
 
     private func load(_ doc: PDFDocument, url: URL?) {
+        lastFitViewWidth = 0
+        fitScale = 0
         findTask?.cancel()
         isSearching = false
         findMatches = []
@@ -400,10 +411,6 @@ final class PDFEditorModel {
     }
 
     private func pdfPageChanged() {
-        // 페이지 크기가 달라도 지금 보는 페이지가 창을 채우도록 배율을 다시 맞춘다.
-        if isFitToWindow {
-            applyFitScale()
-        }
         guard .now >= ignorePageChangesUntil else { return }
         guard let page = pdfView.currentPage,
               let entry = entries.first(where: { $0.page === page }) else { return }
@@ -735,7 +742,7 @@ final class PDFEditorModel {
 
         pdfView.layoutDocumentView()
         if isFitToWindow {
-            applyFitScale()
+            applyFitScale(force: true)
         }
         // 지워진 페이지는 선택에서 빼고, 보여 줄 페이지가 선택 밖이면 그 페이지만 고른다.
         selectedIDs.formIntersection(Set(entries.map(\.id)))
@@ -907,7 +914,7 @@ final class PDFEditorModel {
     /// 페이지마다 크기가 달라도, 지금 보고 있는 페이지가 창을 꽉 채우도록 맞춘다.
     func fitToWindow() {
         isFitToWindow = true
-        applyFitScale()
+        applyFitScale(force: true)
     }
 
     /// 가장 많은 페이지가 쓰는 가로 길이. 일반 용지보다 훨씬 큰 스캔(픽셀을 pt로 저장)은 제외한다.
@@ -943,19 +950,24 @@ final class PDFEditorModel {
     }
 
     /// 맞춤 모드일 때, 현재 페이지 너비가 창 너비와 같아지도록 배율을 적용한다.
-    private func applyFitScale() {
+    private func applyFitScale(force: Bool = false) {
         guard isFitToWindow, !applyingFit else { return }
         guard let page = pdfView.currentPage ?? document?.page(at: 0) else { return }
         let currentWidth = displayWidth(of: page)
         guard currentWidth > 0 else { return }
 
-        // scaleFactorForSizeToFit은 가장 넓은 페이지가 창에 맞는 배율이다.
-        // 지금 페이지 너비 비율만큼 키우면 이 페이지도 같은 너비로 채워진다.
+        // 연속 보기에서는 가장 넓은 페이지도 스크롤 영역 안에 들어와야 한다.
         let widest = entries.map { displayWidth(of: $0.page) }.max() ?? currentWidth
-        let fit = pdfView.scaleFactorForSizeToFit
-        guard fit > 0, widest > 0 else { return }
-        let scale = min(max(fit * (widest / currentWidth), pdfView.minScaleFactor), pdfView.maxScaleFactor)
-        guard abs(pdfView.scaleFactor - scale) > 0.01 else {
+        let viewport = pdfView.bounds.width
+        guard viewport > 20, force || abs(viewport - lastFitViewWidth) > 0.5 else { return }
+        let margins = pdfView.pageBreakMargins
+        let scrollerWidth = NSScroller.scrollerWidth(for: .regular, scrollerStyle: .legacy)
+        let available = viewport - (pdfView.displaysPageBreaks ? margins.left + margins.right : 0) - scrollerWidth - 2
+        guard available > 0, available.isFinite, widest > 0 else { return }
+        let scale = min(max(available / widest, pdfView.minScaleFactor), pdfView.maxScaleFactor)
+        lastFitViewWidth = viewport
+        fitScale = scale
+        guard abs(pdfView.scaleFactor - scale) > 0.0001 else {
             scaleFactor = pdfView.scaleFactor
             return
         }
