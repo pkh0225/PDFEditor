@@ -128,6 +128,9 @@ struct DetailToolbar: View {
             iconButton("rectangle", help: "사각형: 드래그한 두 점을 대각선으로 하는 사각형을 그립니다. 안쪽 색은 색 단추의 채우기에서 고릅니다", isOn: model.tool == .rectangle) {
                 model.toggleTool(.rectangle)
             }
+            iconButton("app", help: "둥근 사각형: 드래그한 두 점을 대각선으로 하는, 모서리가 둥근 사각형을 그립니다. 안쪽 색은 색 단추의 채우기에서 고릅니다", isOn: model.tool == .roundedRectangle) {
+                model.toggleTool(.roundedRectangle)
+            }
             iconButton("circle", help: "원: 드래그한 크기의 원을 그립니다. 안쪽 색은 색 단추의 채우기에서 고릅니다", isOn: model.tool == .circle) {
                 model.toggleTool(.circle)
             }
@@ -257,7 +260,7 @@ private struct StylePopover: View {
                 target: .ink)
 
             VStack(alignment: .leading, spacing: 8) {
-                Text("채우기 (사각형·원·타원·화살표)").font(.caption).foregroundStyle(.secondary)
+                Text("채우기 (사각형·둥근 사각형·원·타원·화살표)").font(.caption).foregroundStyle(.secondary)
                 HStack(spacing: 8) {
                     fillNone
                     Text("없음").font(.caption).foregroundStyle(.secondary)
