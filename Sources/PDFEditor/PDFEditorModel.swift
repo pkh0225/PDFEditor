@@ -184,6 +184,8 @@ final class PDFEditorModel {
     private(set) var redoStack: [EditRecord] = []
     /// 마지막으로 저장(또는 열기)했을 때 undo 스택 맨 위 기록의 id.
     private var savedTopID: UUID?
+    @ObservationIgnored private var recoveryTask: Task<Void, Never>?
+    private var recoveredDirty = false
 
     @ObservationIgnored private var ignorePageChangesUntil: ContinuousClock.Instant = .now
     @ObservationIgnored private var pageChangeTask: Task<Void, Never>?
@@ -192,7 +194,7 @@ final class PDFEditorModel {
     /// 맞춤 배율을 우리가 적용하는 중인지. 이 동안의 배율 알림은 맞춤 모드를 끄지 않는다.
     @ObservationIgnored private var applyingFit = false
 
-    var isEdited: Bool { document != nil && undoStack.last?.id != savedTopID }
+    var isEdited: Bool { document != nil && (recoveredDirty || undoStack.last?.id != savedTopID) }
     var canUndo: Bool { !undoStack.isEmpty }
     var canRedo: Bool { !redoStack.isEmpty }
 
@@ -327,7 +329,11 @@ final class PDFEditorModel {
         load(doc, url: nil)
     }
 
-    private func load(_ doc: PDFDocument, url: URL?) {
+    private func load(_ doc: PDFDocument, url: URL?, recovering: Bool = false) {
+        recoveryTask?.cancel()
+        recoveryTask = nil
+        if !recovering, document != nil { RecoveryStore.clear() }
+        recoveredDirty = recovering
         lastFitViewWidth = 0
         fitScale = 0
         findTask?.cancel()
@@ -718,18 +724,73 @@ final class PDFEditorModel {
         apply(edit)
         undoStack.append(EditRecord(edit: edit))
         redoStack.removeAll()
+        scheduleRecovery()
+    }
+
+    private func scheduleRecovery() {
+        guard isEdited else {
+            recoveryTask?.cancel()
+            recoveryTask = nil
+            RecoveryStore.clear()
+            return
+        }
+        guard recoveryTask == nil else { return }
+        recoveryTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(10))
+            guard !Task.isCancelled, let self else { return }
+            self.recoveryTask = nil
+            self.saveRecovery()
+        }
+    }
+
+    private func saveRecovery() {
+        guard isEdited, let document else { return }
+        let data = AnnotationFactory.withScreenDrawingVisible(in: document) { document.dataRepresentation() }
+        pdfView.prepareScreenStrokes()
+        if let data { try? RecoveryStore.save(data, source: fileURL) }
+    }
+
+    func offerRecovery() {
+        guard let recovery = RecoveryStore.read() else { return }
+        let alert = NSAlert()
+        alert.messageText = "저장되지 않은 편집 사본이 있습니다"
+        alert.informativeText = "\(recovery.date.formatted())에 자동 저장한 사본을 복구할까요?"
+        alert.addButton(withTitle: "복구")
+        alert.addButton(withTitle: "사본 삭제")
+        alert.addButton(withTitle: "나중에")
+        switch alert.runModal() {
+        case .alertFirstButtonReturn:
+            guard let doc = PDFDocument(data: recovery.data), doc.pageCount > 0 else {
+                showError("복구 사본을 열 수 없습니다.")
+                return
+            }
+            guard confirmDiscardIfNeeded() else { return }
+            load(doc, url: recovery.source, recovering: true)
+        case .alertSecondButtonReturn:
+            RecoveryStore.clear()
+        default:
+            break
+        }
+    }
+
+    func clearRecoveryAfterDiscard() {
+        recoveryTask?.cancel()
+        recoveryTask = nil
+        RecoveryStore.clear()
     }
 
     func undo() {
         guard let record = undoStack.popLast() else { return }
         apply(record.edit.inverse)
         redoStack.append(record)
+        scheduleRecovery()
     }
 
     func redo() {
         guard let record = redoStack.popLast() else { return }
         apply(record.edit)
         undoStack.append(record)
+        scheduleRecovery()
     }
 
     /// 문서·목록에 편집을 실제로 반영하고, 선택/화면을 갱신한다.
@@ -1947,6 +2008,10 @@ final class PDFEditorModel {
             }
             fileURL = url
             savedTopID = undoStack.last?.id
+            recoveredDirty = false
+            recoveryTask?.cancel()
+            recoveryTask = nil
+            RecoveryStore.clear()
             NSDocumentController.shared.noteNewRecentDocumentURL(url)
             if compression != nil {
                 showCompressionResult(before: originalData.count, after: data.count, url: url)

@@ -91,6 +91,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(500))
+            PDFEditorModel.shared.offerRecovery()
+        }
     }
 
     // Finder에서 PDF를 더블클릭/드롭해 열 때
@@ -105,6 +109,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        PDFEditorModel.shared.confirmDiscardIfNeeded() ? .terminateNow : .terminateCancel
+        let model = PDFEditorModel.shared
+        guard model.confirmDiscardIfNeeded() else { return .terminateCancel }
+        if model.isEdited { model.clearRecoveryAfterDiscard() }
+        return .terminateNow
     }
 }
