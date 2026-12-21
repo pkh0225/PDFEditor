@@ -133,8 +133,6 @@ final class PDFEditorModel {
     @ObservationIgnored private var frameChangeTask: Task<Void, Never>?
     /// 맞춤 배율을 우리가 적용하는 중인지. 이 동안의 배율 알림은 맞춤 모드를 끄지 않는다.
     @ObservationIgnored private var applyingFit = false
-    /// 이 문서의 페이지를 맞출 공통 가로 길이. 크기가 다른 페이지도 같은 배율로 창을 채운다.
-    @ObservationIgnored private var uniformPageWidth: CGFloat = 595
 
     var isEdited: Bool { document != nil && undoStack.last?.id != savedTopID }
     var canUndo: Bool { !undoStack.isEmpty }
@@ -265,9 +263,6 @@ final class PDFEditorModel {
     }
 
     private func load(_ doc: PDFDocument, url: URL?) {
-        // 페이지 가로 길이가 다르면, 보기 전에 같은 너비로 맞춰 둔다.
-        // 그래야 인덱스가 바뀌기 전에도 모든 페이지가 창을 채운다.
-        uniformPageWidth = normalizePageWidths(in: doc)
         document = doc
         fileURL = url
         entries = (0..<doc.pageCount).compactMap { doc.page(at: $0) }.map(PageEntry.init)
@@ -529,7 +524,8 @@ final class PDFEditorModel {
         panel.message = below ? "아래에 추가할 이미지/PDF를 선택하세요" : "위에 추가할 이미지/PDF를 선택하세요"
         guard panel.runModal() == .OK, !panel.urls.isEmpty else { return }
 
-        let width = uniformPageWidth
+        // 이미지로 새 페이지를 만들 때만 기준 너비를 사용한다.
+        let width = Self.commonDisplayWidth(of: entries.map(\.page))
 
         var newEntries: [PageEntry] = []
         var failed: [String] = []
@@ -548,7 +544,6 @@ final class PDFEditorModel {
                     indices = picked
                 }
                 let pages = indices.compactMap { source.page(at: $0)?.copy() as? PDFPage }
-                    .map { ImagePageFactory.fitted($0, width: width) ?? $0 }
                 if pages.isEmpty {
                     failed.append(url.lastPathComponent)
                 } else {
@@ -574,10 +569,6 @@ final class PDFEditorModel {
         var size = entry.page.bounds(for: .cropBox).size
         if entry.page.rotation % 180 != 0 {
             size = CGSize(width: size.height, height: size.width)
-        }
-        if size.width > 0, abs(size.width - uniformPageWidth) >= 2 {
-            let scale = uniformPageWidth / size.width
-            size = CGSize(width: uniformPageWidth, height: max((size.height * scale).rounded(), 1))
         }
         guard size.width > 0, size.height > 0,
               let page = ImagePageFactory.makeBlankPage(size: size) else {
@@ -672,6 +663,8 @@ final class PDFEditorModel {
             focus = entries.isEmpty ? nil : entries[min(at, entries.count - 1)]
 
         case let .rotate(entry, degrees):
+            // 회전 전 선택 표시가 이전 페이지 좌표를 참조하지 않게 한다.
+            pdfView.deselectAnnotation()
             entry.page.rotation = ((entry.page.rotation + degrees) % 360 + 360) % 360
             entry.revision += 1
             focus = entry
@@ -793,20 +786,6 @@ final class PDFEditorModel {
         applyFitScale()
     }
 
-    /// 크기가 다른 페이지를 같은 가로 길이로 맞춘다. 이미 그 너비인 페이지는 그대로 둔다.
-    /// 반환값은 맞춘 가로 길이.
-    private func normalizePageWidths(in doc: PDFDocument) -> CGFloat {
-        let pages = (0..<doc.pageCount).compactMap { doc.page(at: $0) }
-        let target = Self.commonDisplayWidth(of: pages)
-        for index in stride(from: doc.pageCount - 1, through: 0, by: -1) {
-            guard let page = doc.page(at: index),
-                  let fitted = ImagePageFactory.fitted(page, width: target) else { continue }
-            doc.removePage(at: index)
-            doc.insert(fitted, at: index)
-        }
-        return target
-    }
-
     /// 가장 많은 페이지가 쓰는 가로 길이. 일반 용지보다 훨씬 큰 스캔(픽셀을 pt로 저장)은 제외한다.
     private static func commonDisplayWidth(of pages: [PDFPage]) -> CGFloat {
         let widths = pages.map { displayWidth(of: $0) }.filter { $0 > 1 }
@@ -871,16 +850,17 @@ final class PDFEditorModel {
 
     /// 선택한 페이지에서 글자를 찾고, 기울어져 있으면 수평이 되게 돌린다.
     func straightenSelectedPages() {
-        if document == nil || isStraightening { return }
+        guard let sourceDocument = document, !isStraightening else { return }
         let targets = selectedEntries
         if targets.isEmpty { return }
         straighteningLabel = progressLabel(done: 1, total: targets.count)
         isStraightening = true
         Task { @MainActor in
+            defer { isStraightening = false }
             // 인디케이터가 먼저 그려진 뒤에 무거운 작업을 시작한다.
             try? await Task.sleep(for: .milliseconds(80))
-            await straighten(targets)
-            isStraightening = false
+            guard document === sourceDocument else { return }
+            await straighten(targets, in: sourceDocument)
         }
     }
 
@@ -891,9 +871,9 @@ final class PDFEditorModel {
         return "기울기를 맞추는 중…"
     }
 
-    private func straighten(_ targets: [PageEntry]) async {
+    private func straighten(_ targets: [PageEntry], in sourceDocument: PDFDocument) async {
         let scale: CGFloat = 2
-        var edits: [PageEdit] = []
+        var corrections: [(entry: PageEntry, original: PDFPage, corrected: PDFPage)] = []
         var noText = 0
         var alreadyLevel = 0
         var tooTilted = 0
@@ -902,12 +882,15 @@ final class PDFEditorModel {
         for (index, entry) in targets.enumerated() {
             straighteningLabel = progressLabel(done: index + 1, total: targets.count)
             await Task.yield()
+            guard document === sourceDocument else { return }
             if entries.contains(where: { $0 === entry }),
                let image = PageDeskew.render(entry.page, scale: scale) {
+                let original = entry.page
                 let hasTextLayer = entry.page.numberOfCharacters > 0
                 let outcome = await Task.detached(priority: .userInitiated) {
                     PageDeskew.analyze(image, hasTextLayer: hasTextLayer)
                 }.value
+                guard document === sourceDocument else { return }
                 switch outcome {
                 case .noText:
                     noText += 1
@@ -917,9 +900,10 @@ final class PDFEditorModel {
                     tooTilted += 1
                 case .failed:
                     failed += 1
-                case .deskewed(let corrected):
-                    if let page = PageDeskew.page(from: corrected, scale: scale) {
-                        edits.append(.replacePage(entry: entry, from: entry.page, to: page))
+                case .deskewed(let degrees):
+                    if entry.page === original,
+                       let page = PageDeskew.page(from: original, degrees: degrees) {
+                        corrections.append((entry, original, page))
                     }
                     else {
                         failed += 1
@@ -931,6 +915,16 @@ final class PDFEditorModel {
             }
         }
 
+        guard document === sourceDocument else { return }
+        // 분석 중 삭제되거나 교체된 페이지에는 결과를 적용하지 않는다.
+        let edits: [PageEdit] = corrections.compactMap { correction in
+            guard entries.contains(where: { $0 === correction.entry }),
+                  correction.entry.page === correction.original else {
+                failed += 1
+                return nil
+            }
+            return .replacePage(entry: correction.entry, from: correction.original, to: correction.corrected)
+        }
         if edits.count == 1 {
             perform(edits[0])
         }
@@ -1414,9 +1408,49 @@ final class PDFEditorModel {
             ?? FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
         guard panel.runModal() == .OK, let directory = panel.url else { return }
 
+        let fileManager = FileManager.default
+        let destinations = indices.map {
+            directory.appendingPathComponent("\(fileName)_\($0 + 1).jpg")
+        }
+        let conflicts = destinations.filter { fileManager.fileExists(atPath: $0.path) }
+        var conflictAction: ImageConflictAction = .skip
+        if !conflicts.isEmpty {
+            let alert = NSAlert()
+            alert.alertStyle = .warning
+            alert.messageText = "같은 이름의 이미지가 있습니다"
+            alert.informativeText = "기존 파일 \(conflicts.count)개를 어떻게 처리할까요? 선택은 이번 저장에 적용됩니다."
+            alert.addButton(withTitle: "이름 자동 변경")
+            alert.addButton(withTitle: "덮어쓰기")
+            alert.addButton(withTitle: "건너뛰기")
+            alert.addButton(withTitle: "취소")
+            switch alert.runModal() {
+            case .alertFirstButtonReturn: conflictAction = .rename
+            case .alertSecondButtonReturn: conflictAction = .overwrite
+            case .alertThirdButtonReturn: conflictAction = .skip
+            default: return
+            }
+        }
+
         var failed: [String] = []
-        for index in indices {
-            let destination = directory.appendingPathComponent("\(fileName)_\(index + 1).jpg")
+        var skipped = 0
+        for (index, originalDestination) in zip(indices, destinations) {
+            var destination = originalDestination
+            if fileManager.fileExists(atPath: destination.path) {
+                switch conflictAction {
+                case .skip:
+                    skipped += 1
+                    continue
+                case .rename:
+                    let stem = destination.deletingPathExtension().lastPathComponent
+                    var suffix = 2
+                    repeat {
+                        destination = directory.appendingPathComponent("\(stem)_\(suffix).jpg")
+                        suffix += 1
+                    } while fileManager.fileExists(atPath: destination.path)
+                case .overwrite:
+                    break
+                }
+            }
             guard let page = document.page(at: index), let data = Self.jpegData(of: page) else {
                 failed.append("\(index + 1)페이지")
                 continue
@@ -1429,7 +1463,7 @@ final class PDFEditorModel {
             }
         }
         pdfView.prepareScreenStrokes()
-        let savedCount = indices.count - failed.count
+        let savedCount = indices.count - failed.count - skipped
         if failed.isEmpty {
             let alert = NSAlert()
             alert.alertStyle = .informational
@@ -1437,6 +1471,9 @@ final class PDFEditorModel {
             alert.informativeText = savedCount == 1
                 ? "1개 파일을 저장했습니다.\n\(directory.path)"
                 : "\(savedCount)개 파일을 저장했습니다.\n\(directory.path)"
+            if skipped > 0 {
+                alert.informativeText += "\n\(skipped)개 파일을 건너뛰었습니다."
+            }
             alert.addButton(withTitle: "폴더 열기")
             let close = alert.addButton(withTitle: "닫기")
             close.keyEquivalent = "\u{1b}"
@@ -1444,8 +1481,12 @@ final class PDFEditorModel {
                 NSWorkspace.shared.open(directory)
             }
         } else {
-            showError("\(savedCount)개 파일을 저장했습니다.\n저장하지 못한 페이지: " + failed.joined(separator: ", "))
+            showError("\(savedCount)개 파일을 저장했습니다.\n건너뜀: \(skipped)개\n저장하지 못한 페이지: " + failed.joined(separator: ", "))
         }
+    }
+
+    private enum ImageConflictAction {
+        case rename, overwrite, skip
     }
 
     /// 페이지를 2배 해상도 JPG로 만든다. 회전된 페이지도 보이는 방향 그대로 저장된다.

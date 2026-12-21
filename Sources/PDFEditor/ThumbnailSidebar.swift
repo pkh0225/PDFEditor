@@ -16,6 +16,7 @@ struct ThumbnailSidebar: View {
                 ForEach(Array(model.entries.enumerated()), id: \.element.id) { index, entry in
                     ThumbnailRow(entry: entry, number: index + 1)
                         .tag(entry.id)
+                        .featureTooltip("\(index + 1)페이지\n클릭해서 이동합니다. ⌘클릭으로 추가 선택, ⇧클릭으로 범위 선택, 우클릭으로 편집 메뉴를 엽니다.")
                         .contextMenu { contextMenu(for: entry, index: index) }
                 }
                 .onMove { model.move(fromOffsets: $0, toOffset: $1) }
@@ -41,11 +42,13 @@ struct ThumbnailSidebar: View {
         } label: {
             Label("위에 이미지/PDF 추가…", systemImage: "arrow.up.doc")
         }
+        .help("선택한 페이지 앞에 이미지 또는 PDF 페이지를 삽입합니다.")
         Button {
             model.addFiles(relativeTo: entry, below: true)
         } label: {
             Label("아래에 이미지/PDF 추가…", systemImage: "arrow.down.doc")
         }
+        .help("선택한 페이지 뒤에 이미지 또는 PDF 페이지를 삽입합니다.")
 
         Divider()
 
@@ -54,16 +57,19 @@ struct ThumbnailSidebar: View {
         } label: {
             Label("위에 빈 페이지 추가", systemImage: "doc.badge.plus")
         }
+        .help("이 페이지와 같은 크기의 빈 페이지를 앞에 넣습니다.")
         Button {
             model.addBlankPage(relativeTo: entry, below: true)
         } label: {
             Label("아래에 빈 페이지 추가", systemImage: "doc.badge.plus")
         }
+        .help("이 페이지와 같은 크기의 빈 페이지를 뒤에 넣습니다.")
         Button {
             model.duplicate(targets)
         } label: {
             Label(many ? "선택한 페이지 복제" : "이 페이지 복제", systemImage: "plus.square.on.square")
         }
+        .help("페이지와 주석을 복사해 바로 뒤에 넣습니다.")
 
         Divider()
 
@@ -72,11 +78,13 @@ struct ThumbnailSidebar: View {
         } label: {
             Label(many ? "선택한 페이지 오른쪽으로 90° 회전" : "오른쪽으로 90° 회전", systemImage: "rotate.right")
         }
+        .help("페이지를 시계 방향으로 90° 돌립니다.")
         Button {
             model.rotate(targets, left: true)
         } label: {
             Label(many ? "선택한 페이지 왼쪽으로 90° 회전" : "왼쪽으로 90° 회전", systemImage: "rotate.left")
         }
+        .help("페이지를 반시계 방향으로 90° 돌립니다.")
 
         Divider()
 
@@ -86,24 +94,28 @@ struct ThumbnailSidebar: View {
             Label(many ? "선택한 페이지 위로 이동" : "위로 이동", systemImage: "arrow.up")
         }
         .disabled(!model.canMove(targets, .up))
+        .help("선택한 페이지를 앞쪽으로 한 칸 옮깁니다.")
         Button {
             model.move(targets, .down)
         } label: {
             Label(many ? "선택한 페이지 아래로 이동" : "아래로 이동", systemImage: "arrow.down")
         }
         .disabled(!model.canMove(targets, .down))
+        .help("선택한 페이지를 뒤쪽으로 한 칸 옮깁니다.")
         Button {
             model.move(targets, .first)
         } label: {
             Label(many ? "선택한 페이지 맨 앞으로 이동" : "맨 앞으로 이동", systemImage: "arrow.up.to.line")
         }
         .disabled(!model.canMove(targets, .first))
+        .help("선택한 페이지를 문서 맨 앞으로 옮깁니다.")
         Button {
             model.move(targets, .last)
         } label: {
             Label(many ? "선택한 페이지 맨 뒤로 이동" : "맨 뒤로 이동", systemImage: "arrow.down.to.line")
         }
         .disabled(!model.canMove(targets, .last))
+        .help("선택한 페이지를 문서 맨 뒤로 옮깁니다.")
 
         Divider()
 
@@ -113,6 +125,7 @@ struct ThumbnailSidebar: View {
             Label(many ? "선택한 페이지 삭제" : "삭제", systemImage: "trash")
         }
         .disabled(targets.count >= model.entries.count)
+        .help("확인 후 선택한 페이지를 삭제합니다. 실행 취소로 복원할 수 있습니다.")
     }
 }
 
@@ -123,23 +136,22 @@ private struct ThumbnailRow: View {
     @State private var image: NSImage?
 
     var body: some View {
-        // 그림의 원래 크기(840)가 목록 너비를 끌고 가지 않도록, 비율만 가진 빈 칸에 그림을 채운다.
-        let ratio = image.map { $0.size.width / max($0.size.height, 1) } ?? 0.7
+        // 회전으로 그림 비율이 바뀌어도 목록 행의 높이는 유지한다.
         VStack(spacing: 4) {
-            Color.clear
-                .aspectRatio(ratio, contentMode: .fit)
-                .overlay {
+            ZStack {
+                Color.clear
                     if let image {
                         Image(nsImage: image)
                             .resizable()
                             .scaledToFit()
+                            .padding(3)
                     } else {
                         Rectangle().fill(.quaternary)
                     }
-                }
-                // 목록 너비에 맞춰 커지고 작아진다.
-                .frame(maxWidth: .infinity)
-                .background(.white)
+            }
+            .frame(height: 180)
+            .frame(maxWidth: .infinity)
+            .background(.white)
             .shadow(color: .black.opacity(0.35), radius: 2, y: 1)
 
             Text("\(number)")

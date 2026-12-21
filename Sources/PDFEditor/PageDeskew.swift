@@ -14,7 +14,7 @@ enum PageDeskew {
         case alreadyLevel
         case tooTilted
         case failed
-        case deskewed(CGImage)
+        case deskewed(Double)
     }
 
     /// 화면에 보이는 방향 그대로 페이지를 그린다. 주석도 포함한다.
@@ -32,11 +32,8 @@ enum PageDeskew {
             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) {
             context.setFillColor(CGColor(gray: 1, alpha: 1))
             context.fill(CGRect(x: 0, y: 0, width: width, height: height))
-            // 비트맵 첫 줄이 화면 위쪽이 되게 맞춘 뒤, 페이지 좌표로 그린다.
-            context.translateBy(x: 0, y: CGFloat(height))
-            context.scaleBy(x: scale, y: -scale)
-            applyDisplayRotation(page.rotation, pointWidth: pointWidth, pointHeight: pointHeight, in: context)
-            context.translateBy(x: -box.minX, y: -box.minY)
+            context.scaleBy(x: scale, y: scale)
+            applyPageDisplayTransform(page, in: context)
             page.draw(with: .cropBox, to: context)
             for annotation in page.annotations {
                 annotation.draw(with: .cropBox, in: context)
@@ -59,27 +56,38 @@ enum PageDeskew {
         let angle = skewDegrees(gray.data, width: gray.width, height: gray.height)
         if abs(angle) >= maximumDegrees - 0.2 { return .tooTilted }
         if abs(angle) < minimumDegrees { return .alreadyLevel }
-        // 측정한 기울기만큼 같은 방향으로 돌려야 수평이 된다.
-        if let corrected = rotate(image, degrees: angle) {
-            return .deskewed(corrected)
-        }
-        return .failed
+        return .deskewed(angle)
     }
 
-    /// 돌린 그림을 원래 해상도의 PDF 한 페이지로 만든다.
-    static func page(from image: CGImage, scale: CGFloat) -> PDFPage? {
-        let pointSize = CGSize(
-            width: CGFloat(image.width) / scale,
-            height: CGFloat(image.height) / scale)
-        var box = CGRect(origin: .zero, size: pointSize)
+    /// 원래 페이지를 PDF에 직접 그려 글자와 벡터 내용을 유지하며 기울기를 맞춘다.
+    /// 주석은 모양을 페이지에 그리므로 보정 후 개별 편집할 수 없다.
+    static func page(from page: PDFPage, degrees: Double) -> PDFPage? {
+        let crop = page.bounds(for: .cropBox)
+        guard crop.width > 0, crop.height > 0 else { return nil }
+        let rotation = (page.rotation % 360 + 360) % 360
+        let swapped = rotation % 180 != 0
+        let width = swapped ? crop.height : crop.width
+        let height = swapped ? crop.width : crop.height
+        let radians = degrees * .pi / 180
+        let outputWidth = abs(width * cos(radians)) + abs(height * sin(radians))
+        let outputHeight = abs(width * sin(radians)) + abs(height * cos(radians))
+        var box = CGRect(x: 0, y: 0, width: outputWidth, height: outputHeight)
         let data = NSMutableData()
         if let consumer = CGDataConsumer(data: data as CFMutableData),
            let context = CGContext(consumer: consumer, mediaBox: &box, nil) {
             context.beginPDFPage(nil)
-            // 비트맵의 위쪽이 페이지 위쪽에 오도록 그린다.
-            context.translateBy(x: 0, y: box.height)
-            context.scaleBy(x: 1, y: -1)
-            context.draw(image, in: CGRect(origin: .zero, size: box.size))
+            context.setFillColor(CGColor(gray: 1, alpha: 1))
+            context.fill(box)
+            context.saveGState()
+            context.translateBy(x: outputWidth / 2, y: outputHeight / 2)
+            context.rotate(by: radians)
+            context.translateBy(x: -width / 2, y: -height / 2)
+            applyPageDisplayTransform(page, in: context)
+            page.draw(with: .cropBox, to: context)
+            for annotation in page.annotations {
+                annotation.draw(with: .cropBox, in: context)
+            }
+            context.restoreGState()
             context.endPDFPage()
             context.closePDF()
             if let document = PDFDocument(data: data as Data),
@@ -147,9 +155,8 @@ enum PageDeskew {
         let centerX = Double(width) / 2
         let centerY = Double(height) / 2
         var projection = [Double](repeating: 0, count: height)
-        let step = 2
-        for y in stride(from: 0, to: height, by: step) {
-            for x in stride(from: 0, to: width, by: step) {
+        for y in 0..<height {
+            for x in 0..<width {
                 let dx = Double(x) - centerX
                 let dy = Double(y) - centerY
                 let sourceX = Int((centerX + dx * cosine - dy * sine).rounded())
@@ -173,8 +180,9 @@ enum PageDeskew {
     // MARK: - 그림
 
     private static func grayPixels(_ image: CGImage) -> (data: [UInt8], width: Int, height: Int)? {
-        let width = image.width
-        let height = image.height
+        let reduction = min(1, 900 / CGFloat(max(image.width, image.height)))
+        let width = max(Int(CGFloat(image.width) * reduction), 1)
+        let height = max(Int(CGFloat(image.height) * reduction), 1)
         var pixels = [UInt8](repeating: 255, count: width * height)
         let drawn = pixels.withUnsafeMutableBytes { raw -> Bool in
             if let context = CGContext(
@@ -191,46 +199,22 @@ enum PageDeskew {
         return (pixels, width, height)
     }
 
-    /// 그림 전체를 `degrees`만큼 돌리고, 모서리가 잘리지 않게 흰 바탕으로 넓힌다.
-    private static func rotate(_ image: CGImage, degrees: Double) -> CGImage? {
-        let radians = degrees * .pi / 180
-        let width = CGFloat(image.width)
-        let height = CGFloat(image.height)
-        let bounds = CGRect(x: 0, y: 0, width: width, height: height)
-            .applying(CGAffineTransform(rotationAngle: radians))
-        let outWidth = max(Int(ceil(abs(bounds.width))), 1)
-        let outHeight = max(Int(ceil(abs(bounds.height))), 1)
-        if let context = CGContext(
-            data: nil, width: outWidth, height: outHeight,
-            bitsPerComponent: 8, bytesPerRow: 0,
-            space: CGColorSpaceCreateDeviceRGB(),
-            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) {
-            context.setFillColor(CGColor(gray: 1, alpha: 1))
-            context.fill(CGRect(x: 0, y: 0, width: outWidth, height: outHeight))
-            context.translateBy(x: CGFloat(outWidth) / 2, y: CGFloat(outHeight) / 2)
-            context.rotate(by: radians)
-            context.draw(image, in: CGRect(x: -width / 2, y: -height / 2, width: width, height: height))
-            return context.makeImage()
-        }
-        return nil
-    }
-
-    /// `PDFPage.draw`는 페이지 회전을 적용하지 않으므로, 화면에 보이는 방향으로 돌린다.
-    private static func applyDisplayRotation(
-        _ rotation: Int, pointWidth: CGFloat, pointHeight: CGFloat, in context: CGContext
-    ) {
-        switch (rotation % 360 + 360) % 360 {
+    /// 분석 이미지와 결과 PDF에 같은 페이지 좌표 변환을 적용한다.
+    private static func applyPageDisplayTransform(_ page: PDFPage, in context: CGContext) {
+        let crop = page.bounds(for: .cropBox)
+        switch (page.rotation % 360 + 360) % 360 {
         case 90:
-            context.translateBy(x: pointWidth, y: 0)
-            context.rotate(by: .pi / 2)
+            context.translateBy(x: 0, y: crop.width)
+            context.rotate(by: -.pi / 2)
         case 180:
-            context.translateBy(x: pointWidth, y: pointHeight)
+            context.translateBy(x: crop.width, y: crop.height)
             context.rotate(by: .pi)
         case 270:
-            context.translateBy(x: 0, y: pointHeight)
-            context.rotate(by: -.pi / 2)
+            context.translateBy(x: crop.height, y: 0)
+            context.rotate(by: .pi / 2)
         default:
             break
         }
+        context.translateBy(x: -crop.minX, y: -crop.minY)
     }
 }
