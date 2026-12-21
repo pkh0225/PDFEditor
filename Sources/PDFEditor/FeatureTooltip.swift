@@ -27,9 +27,15 @@ private struct FeatureTooltipModifier: ViewModifier {
 private final class TooltipPresenter {
     private var pending: Task<Void, Never>?
     private var panel: NSPanel?
+    private var clickMonitor: Any?
 
     func schedule(_ text: String) {
         hide()
+        clickMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]) { [weak self] event in
+            // 버튼을 누르면 대기 중인 표시와 열린 툴팁을 모두 닫는다.
+            self?.hide()
+            return event
+        }
         pending = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .milliseconds(650))
             guard !Task.isCancelled, let self else { return }
@@ -38,6 +44,10 @@ private final class TooltipPresenter {
     }
 
     func hide() {
+        if let clickMonitor {
+            NSEvent.removeMonitor(clickMonitor)
+            self.clickMonitor = nil
+        }
         pending?.cancel()
         pending = nil
         panel?.orderOut(nil)
