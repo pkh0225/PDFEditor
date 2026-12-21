@@ -121,6 +121,9 @@ struct DetailToolbar: View {
             .menuStyle(.borderlessButton)
             .fixedSize()
             .featureTooltip("워터마크와 페이지 번호\n여러 페이지에 글자나 번호를 추가합니다.")
+            iconButton("list.bullet.rectangle", help: "주석 목록\n주석을 검색하고 위치를 찾아 수정하거나 삭제합니다.", isOn: model.showsAnnotations) {
+                model.showsAnnotations.toggle()
+            }
         }
     }
 
