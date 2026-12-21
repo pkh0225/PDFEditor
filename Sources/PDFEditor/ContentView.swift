@@ -25,7 +25,10 @@ struct ContentView: View {
     let model: PDFEditorModel
 
     var body: some View {
-        Group {
+        VStack(spacing: 0) {
+            documentToolbar
+            Divider()
+            Group {
             if model.document == nil {
                 emptyState
             } else {
@@ -52,47 +55,53 @@ struct ContentView: View {
                     }
                 }
             }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .frame(minWidth: 720, minHeight: 420)
         .navigationTitle(model.title)
-        .toolbar {
-            ToolbarItemGroup(placement: .navigation) {
-                Button { model.newBlankDocument() } label: {
-                    Label("새로 만들기", systemImage: "doc.badge.plus")
-                }
-                .help("새 PDF 만들기 (⌘N)")
-
-                Button { model.presentOpenPanel() } label: {
-                    Label("열기", systemImage: "folder")
-                }
-                .help("PDF 열기 (⌘O)")
-            }
-            ToolbarItemGroup(placement: .primaryAction) {
-                Button { model.save() } label: {
-                    Label("저장", systemImage: "square.and.arrow.down")
-                }
-                .disabled(!model.canSave)
-                .help("저장 (⌘S)")
-
-                Button { model.exportPagesAsImages() } label: {
-                    Label("이미지로 저장", systemImage: "photo.on.rectangle")
-                }
-                .disabled(model.document == nil)
-                .help("선택한 페이지를 이미지로 저장 (⇧⌘E)")
-
-                Button { model.exportPagesAsPDF() } label: {
-                    Label("PDF로 저장", systemImage: "doc.on.doc")
-                }
-                .disabled(model.document == nil)
-                .help("선택한 페이지를 새 PDF로 저장 (⌘E)")
-            }
-        }
         .dropDestination(for: URL.self) { urls, _ in
             guard let url = urls.first(where: { $0.pathExtension.lowercased() == "pdf" }) else { return false }
             model.open(url: url)
             return true
         }
         .hideSystemTextFormattingMenu()
+    }
+
+    private var documentToolbar: some View {
+        HStack(spacing: 12) {
+                Button { model.newBlankDocument() } label: {
+                    Label("새로 만들기", systemImage: "doc.badge.plus")
+                }
+                .featureTooltip("새 PDF 만들기 (⌘N)\n흰색 A4 페이지 한 장으로 새 문서를 시작합니다.")
+
+                Button { model.presentOpenPanel() } label: {
+                    Label("열기", systemImage: "folder")
+                }
+                .featureTooltip("PDF 열기 (⌘O)\n컴퓨터에서 편집할 PDF를 선택합니다.")
+            Spacer()
+                Button { model.save() } label: {
+                    Label("저장", systemImage: "square.and.arrow.down")
+                }
+                .disabled(!model.canSave)
+                .featureTooltip("저장 (⌘S)\n편집한 문서를 새 이름으로 저장하거나 원본에 덮어씁니다.")
+
+                Button { model.exportPagesAsImages() } label: {
+                    Label("이미지로 저장", systemImage: "photo.on.rectangle")
+                }
+                .disabled(model.document == nil)
+                .featureTooltip("페이지를 이미지로 저장 (⇧⌘E)\n페이지를 골라 JPG 파일로 저장합니다.")
+
+                Button { model.exportPagesAsPDF() } label: {
+                    Label("PDF로 저장", systemImage: "doc.on.doc")
+                }
+                .disabled(model.document == nil)
+                .featureTooltip("선택한 페이지를 PDF로 저장 (⌘E)\n고른 페이지만 새 PDF 파일로 저장합니다.")
+        }
+        .buttonStyle(.borderless)
+        .padding(.horizontal, 14)
+        .frame(height: 38)
+        .background(.bar)
     }
 
     private var straighteningOverlay: some View {
@@ -121,7 +130,9 @@ struct ContentView: View {
             HStack(spacing: 12) {
                 Button("PDF 열기…") { model.presentOpenPanel() }
                     .keyboardShortcut(.defaultAction)
+                    .featureTooltip("PDF 열기 (⌘O)\n편집할 PDF 파일을 선택합니다.")
                 Button("새 PDF 만들기") { model.newBlankDocument() }
+                    .featureTooltip("새 PDF 만들기 (⌘N)\n흰색 A4 페이지 한 장으로 시작합니다.")
             }
             .controlSize(.large)
         }
@@ -164,6 +175,7 @@ private struct FindBar: View {
             HStack(spacing: 4) {
                 TextField("페이지에서 찾기", text: $query)
                     .textFieldStyle(.plain)
+                    .featureTooltip("검색어 입력\n찾을 글자를 입력합니다. Return으로 다음 결과로 이동합니다.")
                     .focused($focused)
                     .onSubmit { model.findNext() }
                     .onExitCommand { model.closeFind() }
@@ -178,7 +190,7 @@ private struct FindBar: View {
                         Image(systemName: "xmark.circle.fill")
                             .foregroundStyle(.secondary)
                     }
-                    .help("검색어 지우기")
+                    .featureTooltip("검색어 지우기\n입력한 검색어를 지웁니다.")
                 }
             }
             .padding(.horizontal, 6)
@@ -203,18 +215,18 @@ private struct FindBar: View {
                 Image(systemName: "chevron.up")
             }
             .disabled(model.findMatchCount == 0)
-            .help("이전 찾기 (⇧⌘G)")
+            .featureTooltip("이전 찾기 (⇧⌘G)\n이전 검색 결과로 이동합니다.")
 
             Button { model.findNext() } label: {
                 Image(systemName: "chevron.down")
             }
             .disabled(model.findMatchCount == 0)
-            .help("다음 찾기 (⌘G)")
+            .featureTooltip("다음 찾기 (⌘G)\n다음 검색 결과로 이동합니다.")
 
             Button { model.closeFind() } label: {
                 Image(systemName: "xmark")
             }
-            .help("찾기 닫기")
+            .featureTooltip("찾기 닫기\n검색창을 닫습니다.")
         }
         .buttonStyle(.borderless)
         .padding(.horizontal, 10)

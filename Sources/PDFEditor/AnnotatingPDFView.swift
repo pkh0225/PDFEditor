@@ -76,6 +76,7 @@ final class AnnotatingPDFView: PDFView {
     var onDeleteAnnotation: ((PDFAnnotation, PDFPage) -> Void)?
     /// 뷰 크기가 잡힐 때마다. 처음 레이아웃에서 화면 맞춤을 적용하는 데 쓴다.
     var onBoundsLayout: (() -> Void)?
+    private var layoutRefreshScheduled = false
 
     private enum Drag {
         case stroke(page: PDFPage, points: [CGPoint], preview: PDFAnnotation?)
@@ -602,10 +603,17 @@ final class AnnotatingPDFView: PDFView {
 
     override func layout() {
         super.layout()
-        startStrokeObservation()
-        updateOverlay()
-        refreshStrokeOverlay()
-        onBoundsLayout?()
+        guard !layoutRefreshScheduled else { return }
+        layoutRefreshScheduled = true
+        // 배치 중 PDF 배율이나 하위 뷰를 바꾸면 창 배치가 다시 시작될 수 있다.
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.layoutRefreshScheduled = false
+            self.startStrokeObservation()
+            self.updateOverlay()
+            self.refreshStrokeOverlay()
+            self.onBoundsLayout?()
+        }
     }
 
     deinit {

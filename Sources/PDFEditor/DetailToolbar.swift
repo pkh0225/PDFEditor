@@ -21,7 +21,7 @@ struct DetailToolbar: View {
                 separator
                 historyControls
                 Spacer(minLength: 0)
-                iconButton("printer", help: "인쇄 (⌘P)") { model.printDocument() }
+                iconButton("printer", help: "인쇄 (⌘P)\n현재 문서를 인쇄합니다.") { model.printDocument() }
             }
             .padding(.horizontal, 12)
             .frame(maxWidth: .infinity)
@@ -32,7 +32,7 @@ struct DetailToolbar: View {
             HStack(spacing: 6) {
                 toolControls
                 Spacer(minLength: 8)
-                iconButton("magnifyingglass", help: "찾기 (⌘F)", isOn: model.isFindPresented) {
+                iconButton("magnifyingglass", help: "찾기 (⌘F)\n문서에서 글자를 검색합니다.", isOn: model.isFindPresented) {
                     model.toggleFind()
                 }
             }
@@ -52,7 +52,7 @@ struct DetailToolbar: View {
                 .multilineTextAlignment(.center)
                 .frame(width: 46)
                 .onSubmit(commitPage)
-                .help("이동할 페이지 번호를 입력하고 Return")
+                .featureTooltip("페이지 이동\n페이지 번호를 입력하고 Return을 누릅니다.")
             Text("/ \(model.entries.count)")
                 .monospacedDigit()
                 .foregroundStyle(.secondary)
@@ -74,14 +74,14 @@ struct DetailToolbar: View {
 
     private var zoomControls: some View {
         HStack(spacing: 6) {
-            iconButton("minus", help: "축소") { model.zoomOut() }
+            iconButton("minus", help: "축소\n페이지를 더 작게 표시합니다.") { model.zoomOut() }
             TextField("", text: $zoomText)
                 .textFieldStyle(.roundedBorder)
                 .multilineTextAlignment(.center)
                 .frame(width: 64)
                 .onSubmit(commitZoom)
-                .help("배율(%)을 입력하고 Return")
-            iconButton("plus", help: "확대") { model.zoomIn() }
+                .featureTooltip("배율 입력\n배율(%)을 입력하고 Return을 누릅니다.")
+            iconButton("plus", help: "확대\n페이지를 더 크게 표시합니다.") { model.zoomIn() }
         }
         .onChange(of: model.zoomPercent, initial: true) { _, newValue in
             zoomText = "\(newValue)%"
@@ -99,10 +99,10 @@ struct DetailToolbar: View {
 
     private var viewControls: some View {
         HStack(spacing: 6) {
-            iconButton("rectangle.expand.vertical", help: "창 너비에 맞추기 (기본)", isOn: model.isFitToWindow) { model.fitToWindow() }
-            iconButton("rotate.left", help: "현재 페이지를 왼쪽으로 90° 회전") { model.rotateCurrentPage(left: true) }
-            iconButton("rotate.right", help: "현재 페이지를 오른쪽으로 90° 회전") { model.rotateCurrentPage() }
-            iconButton("level", help: "기울기 맞추기: 글자가 있는 페이지를 찾아, 기울어져 있으면 수평으로 돌립니다") {
+            iconButton("rectangle.expand.vertical", help: "창 너비에 맞추기\n현재 페이지가 창 너비를 채우도록 배율을 맞춥니다.", isOn: model.isFitToWindow) { model.fitToWindow() }
+            iconButton("rotate.left", help: "왼쪽 회전\n현재 페이지 또는 선택한 페이지를 왼쪽으로 90° 돌립니다.") { model.rotateCurrentPage(left: true) }
+            iconButton("rotate.right", help: "오른쪽 회전\n현재 페이지 또는 선택한 페이지를 오른쪽으로 90° 돌립니다.") { model.rotateCurrentPage() }
+            iconButton("level", help: "기울기 맞추기\n글자가 있는 페이지를 찾아 기울어져 있으면 수평으로 돌립니다.") {
                 model.straightenSelectedPages()
             }
             .disabled(model.isStraightening)
@@ -113,41 +113,41 @@ struct DetailToolbar: View {
 
     private var toolControls: some View {
         HStack(spacing: 6) {
-            iconButton("textformat.size", help: "텍스트 추가: 클릭한 위치에 글자를 넣습니다", isOn: model.tool == .text) {
+            iconButton("textformat.size", help: "텍스트 추가\n클릭한 위치에 글자를 넣습니다", isOn: model.tool == .text) {
                 model.toggleTool(.text)
             }
-            iconButton("scribble", help: "손글씨: 마우스로 드래그해서 그립니다", isOn: model.tool == .draw) {
+            iconButton("scribble", help: "손글씨\n마우스로 드래그해서 그립니다", isOn: model.tool == .draw) {
                 model.toggleTool(.draw)
             }
-            iconButton("line.diagonal", help: "직선: 드래그하면 시작점과 끝점을 잇는 선을 긋습니다", isOn: model.tool == .line) {
+            iconButton("line.diagonal", help: "직선\n드래그하면 시작점과 끝점을 잇는 선을 긋습니다", isOn: model.tool == .line) {
                 model.toggleTool(.line)
             }
-            iconButton("arrow.up.right", help: "화살표: 드래그하면 끝점에 화살촉이 있는 직선을 긋습니다. 안쪽 색은 색 단추의 채우기에서 고릅니다", isOn: model.tool == .arrow) {
+            iconButton("arrow.up.right", help: "화살표\n드래그하면 끝점에 화살촉이 있는 직선을 긋습니다. 안쪽 색은 색 단추의 채우기에서 고릅니다", isOn: model.tool == .arrow) {
                 model.toggleTool(.arrow)
             }
-            iconButton("rectangle", help: "사각형: 드래그한 두 점을 대각선으로 하는 사각형을 그립니다. 안쪽 색은 색 단추의 채우기에서 고릅니다", isOn: model.tool == .rectangle) {
+            iconButton("rectangle", help: "사각형\n드래그한 두 점을 대각선으로 하는 사각형을 그립니다. 안쪽 색은 색 단추의 채우기에서 고릅니다", isOn: model.tool == .rectangle) {
                 model.toggleTool(.rectangle)
             }
-            iconButton("app", help: "둥근 사각형: 드래그한 두 점을 대각선으로 하는, 모서리가 둥근 사각형을 그립니다. 안쪽 색은 색 단추의 채우기에서 고릅니다", isOn: model.tool == .roundedRectangle) {
+            iconButton("app", help: "둥근 사각형\n드래그한 두 점을 대각선으로 하는, 모서리가 둥근 사각형을 그립니다. 안쪽 색은 색 단추의 채우기에서 고릅니다", isOn: model.tool == .roundedRectangle) {
                 model.toggleTool(.roundedRectangle)
             }
-            iconButton("circle", help: "원: 드래그한 크기의 원을 그립니다. 안쪽 색은 색 단추의 채우기에서 고릅니다", isOn: model.tool == .circle) {
+            iconButton("circle", help: "원\n드래그한 크기의 원을 그립니다. 안쪽 색은 색 단추의 채우기에서 고릅니다", isOn: model.tool == .circle) {
                 model.toggleTool(.circle)
             }
-            iconButton("oval", help: "타원: 드래그한 두 점을 대각선으로 하는 타원을 그립니다. 안쪽 색은 색 단추의 채우기에서 고릅니다", isOn: model.tool == .ellipse) {
+            iconButton("oval", help: "타원\n드래그한 두 점을 대각선으로 하는 타원을 그립니다. 안쪽 색은 색 단추의 채우기에서 고릅니다", isOn: model.tool == .ellipse) {
                 model.toggleTool(.ellipse)
             }
-            iconButton("highlighter", help: "형광펜: 드래그하면 시작점과 끝점을 잇는 직선으로 칠합니다", isOn: model.tool == .highlight) {
+            iconButton("highlighter", help: "형광펜\n드래그하면 시작점과 끝점을 잇는 직선으로 칠합니다", isOn: model.tool == .highlight) {
                 model.toggleTool(.highlight)
             }
-            iconButton("underline", help: "밑줄: 드래그하면 시작점과 끝점을 잇는 직선으로 긋습니다", isOn: model.tool == .underline) {
+            iconButton("underline", help: "밑줄\n드래그하면 시작점과 끝점을 잇는 직선으로 긋습니다", isOn: model.tool == .underline) {
                 model.toggleTool(.underline)
             }
-            iconButton("note.text", help: "메모: 클릭한 위치에 메모를 넣습니다", isOn: model.tool == .note) {
+            iconButton("note.text", help: "메모\n클릭한 위치에 메모를 넣습니다", isOn: model.tool == .note) {
                 model.toggleTool(.note)
             }
             signatureMenu
-            iconButton("photo", help: "이미지: 페이지를 한 번 클릭해 올립니다. 모서리로 크기, 위 손잡이로 회전", isOn: model.tool == .image) {
+            iconButton("photo", help: "이미지\n페이지를 한 번 클릭해 올립니다. 모서리로 크기, 위 손잡이로 회전", isOn: model.tool == .image) {
                 model.beginImageStamp()
             }
             styleButton
@@ -171,7 +171,7 @@ struct DetailToolbar: View {
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
         .fixedSize()
-        .help("서명: 페이지를 한 번 클릭해 넣습니다. 없으면 먼저 그립니다")
+        .featureTooltip("서명\n페이지를 한 번 클릭해 넣습니다. 없으면 먼저 그립니다")
     }
 
     // MARK: - 색 / 크기 (새로 만들 때의 기본값)
@@ -190,7 +190,7 @@ struct DetailToolbar: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .help("새로 만들 텍스트/손글씨/형광펜의 기본 색과 크기 (이미 만든 주석은 더블클릭해서 수정)")
+        .featureTooltip("색과 크기\n새 주석의 기본 색과 크기를 고릅니다. 기존 주석은 더블클릭해서 수정합니다.")
         .popover(isPresented: $showStylePopover, arrowEdge: .bottom) {
             StylePopover(model: model)
         }
@@ -200,9 +200,9 @@ struct DetailToolbar: View {
 
     private var historyControls: some View {
         HStack(spacing: 6) {
-            iconButton("arrow.uturn.backward", help: "실행 취소 (⌘Z)") { model.undo() }
+            iconButton("arrow.uturn.backward", help: "실행 취소 (⌘Z)\n마지막 편집을 되돌립니다.") { model.undo() }
                 .disabled(!model.canUndo)
-            iconButton("arrow.uturn.forward", help: "다시 실행 (⇧⌘Z)") { model.redo() }
+            iconButton("arrow.uturn.forward", help: "다시 실행 (⇧⌘Z)\n되돌린 편집을 다시 적용합니다.") { model.redo() }
                 .disabled(!model.canRedo)
         }
     }
@@ -230,7 +230,7 @@ struct DetailToolbar: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .help(help)
+        .featureTooltip(help)
     }
 }
 
@@ -335,7 +335,7 @@ private struct StylePopover: View {
                 )
         }
         .buttonStyle(.plain)
-        .help(item.name)
+        .featureTooltip("\(item.name)\n이 색을 선택합니다.")
     }
 
     private var fillNone: some View {
@@ -353,7 +353,7 @@ private struct StylePopover: View {
                 )
         }
         .buttonStyle(.plain)
-        .help("채우지 않음")
+        .featureTooltip("채우지 않음\n도형 안쪽을 투명하게 둡니다.")
     }
 
     private func fillSwatch(_ item: (name: String, color: NSColor)) -> some View {
@@ -373,7 +373,7 @@ private struct StylePopover: View {
                 )
         }
         .buttonStyle(.plain)
-        .help(item.name)
+        .featureTooltip("\(item.name)\n이 색을 선택합니다.")
     }
 }
 

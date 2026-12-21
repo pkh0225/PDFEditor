@@ -70,6 +70,8 @@ private final class PagePickerView: NSView {
         }
         selectAllButton.action = #selector(selectAllPages)
         deselectAllButton.action = #selector(deselectAllPages)
+        selectAllButton.toolTip = "모든 페이지를 선택합니다."
+        deselectAllButton.toolTip = "선택한 페이지를 모두 해제합니다."
 
         // 썸네일 격자
         let scroll = NSScrollView(frame: NSRect(
@@ -187,6 +189,7 @@ private final class PageChoiceCell: NSControl {
         self.image = image
         self.number = number
         super.init(frame: NSRect(origin: .zero, size: Self.cellSize))
+        toolTip = "\(number)페이지 선택 또는 해제"
     }
 
     required init?(coder: NSCoder) {
