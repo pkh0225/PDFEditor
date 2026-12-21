@@ -49,6 +49,10 @@ struct ContentView: View {
                         PDFKitView(pdfView: model.pdfView)
                     }
                     .frame(minWidth: 480)
+                    if model.showsAnnotations {
+                        AnnotationListPanel(model: model)
+                            .frame(minWidth: 200, idealWidth: 240, maxWidth: 360)
+                    }
                 }
                 .overlay {
                     if model.isStraightening {

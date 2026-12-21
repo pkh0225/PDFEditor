@@ -97,6 +97,27 @@ final class PDFEditorModel {
     var resizeTargets: [PageEntry] = []
     var isResizePresented = false
     var decorationMode: PageDecorationMode?
+    var showsAnnotations = false
+
+    func focusAnnotation(_ annotation: PDFAnnotation, on entry: PageEntry) {
+        guard entries.contains(where: { $0 === entry }) else { return }
+        setTool(.select)
+        selectedIDs = [entry.id]
+        selectedID = entry.id
+        navigate(to: entry)
+        pdfView.select(annotation, on: entry.page)
+        pdfView.go(to: annotation.bounds, on: entry.page)
+    }
+
+    func editListedAnnotation(_ annotation: PDFAnnotation, on entry: PageEntry) {
+        focusAnnotation(annotation, on: entry)
+        pdfView.onEditAnnotation?(annotation, entry.page)
+    }
+
+    func deleteListedAnnotation(_ annotation: PDFAnnotation, on entry: PageEntry) {
+        guard entries.contains(where: { $0 === entry }), entry.page.annotations.contains(where: { $0 === annotation }) else { return }
+        perform(.removeAnnotation(annotation: annotation, entry: entry))
+    }
 
     func addPageDecoration(_ mode: PageDecorationMode, text: String, size: CGFloat, opacity: Double,
                            start: Int, allPages: Bool) {
