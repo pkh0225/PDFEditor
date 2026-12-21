@@ -15,6 +15,8 @@ enum EditTool {
     case arrow
     /// 두 점을 대각선으로 하는 사각형
     case rectangle
+    /// 두 점을 대각선으로 하는, 모서리가 둥근 사각형
+    case roundedRectangle
     /// 드래그한 크기의 원
     case circle
     /// 두 점을 대각선으로 하는 타원
@@ -69,6 +71,8 @@ final class AnnotatingPDFView: PDFView {
     var onEditAnnotation: ((PDFAnnotation, PDFPage) -> Void)?
     /// 선택된 주석이 없을 때 Delete 키를 누르면: 현재 선택된 페이지 삭제 요청
     var onDeletePage: (() -> Void)?
+    /// Esc로 그리기 도구를 끌 때. 툴바 선택 상태도 기본 도구로 되돌린다.
+    var onCancelTool: (() -> Void)?
     var onDeleteAnnotation: ((PDFAnnotation, PDFPage) -> Void)?
     /// 뷰 크기가 잡힐 때마다. 처음 레이아웃에서 화면 맞춤을 적용하는 데 쓴다.
     var onBoundsLayout: (() -> Void)?
@@ -82,13 +86,18 @@ final class AnnotatingPDFView: PDFView {
         case markup(page: PDFPage, start: CGPoint, end: CGPoint, preview: PDFAnnotation?)
         /// 직선/화살표/사각형/원/타원: 시작점과 현재 끝점, 미리보기
         case shape(page: PDFPage, kind: DrawnShape, start: CGPoint, end: CGPoint, preview: PDFAnnotation?)
-        /// 이미지 모서리: 중심을 기준으로 비율을 유지하며 키운다
-        case resize(stamp: ImageStampAnnotation, page: PDFPage, center: CGPoint, startSize: CGSize, startDistance: CGFloat)
-        /// 이미지 회전 손잡이
-        case rotate(stamp: ImageStampAnnotation, page: PDFPage, center: CGPoint, startRotation: CGFloat, startAngle: CGFloat)
+        /// 이미지·도형 모서리: 중심을 기준으로 비율을 유지하며 키운다
+        case resize(
+            shape: TransformableAnnotation, page: PDFPage, center: CGPoint,
+            startSize: CGSize, startWidth: CGFloat, startStart: CGPoint, startEnd: CGPoint,
+            startDistance: CGFloat)
+        /// 이미지·도형 회전 손잡이
+        case rotate(shape: TransformableAnnotation, page: PDFPage, center: CGPoint, startRotation: CGFloat, startAngle: CGFloat)
     }
     private var drag: Drag?
     private var editStart: AnnotationSnapshot?
+    /// 툴바가 포커스를 가져가도 Esc로 그리기 도구를 끌 수 있게 한다.
+    private var escapeMonitor: Any?
 
     // MARK: - 선택
 
@@ -113,6 +122,7 @@ final class AnnotatingPDFView: PDFView {
     private func refreshSelectionDisplay() {
         if selectedAnnotation != nil { startOverlay() } else { stopOverlay() }
         updateOverlay()
+        refreshStrokeOverlay()
     }
 
     // MARK: - 마우스
@@ -124,7 +134,7 @@ final class AnnotatingPDFView: PDFView {
         guard hit != nil, let event = NSApp.currentEvent, event.type == .leftMouseDown else { return hit }
 
         switch tool {
-        case .text, .draw, .line, .arrow, .rectangle, .circle, .ellipse, .highlight, .underline, .note, .signature, .image:
+        case .text, .draw, .line, .arrow, .rectangle, .roundedRectangle, .circle, .ellipse, .highlight, .underline, .note, .signature, .image:
             return self
         case .select:
             let viewPoint = convert(point, from: superview)
@@ -157,7 +167,7 @@ final class AnnotatingPDFView: PDFView {
                 drag = .markup(page: page, start: point, end: point, preview: nil)
             }
 
-        case .line, .arrow, .rectangle, .circle, .ellipse:
+        case .line, .arrow, .rectangle, .roundedRectangle, .circle, .ellipse:
             if let (page, point) = pagePoint(for: viewPoint), let kind = drawnShape {
                 drag = .shape(page: page, kind: kind, start: point, end: point, preview: nil)
             }
@@ -174,19 +184,26 @@ final class AnnotatingPDFView: PDFView {
 
         case .select:
             if let handle = stampHandle(at: viewPoint),
-               let stamp = selectedAnnotation as? ImageStampAnnotation,
+               let shape = selectedAnnotation as? TransformableAnnotation,
+               let annotation = selectedAnnotation,
                let page = selectedPage {
-                editStart = AnnotationFactory.snapshot(of: stamp)
-                let center = stamp.center
+                editStart = AnnotationFactory.snapshot(of: annotation)
+                let center = shape.center
                 let pagePoint = convert(viewPoint, to: page)
                 switch handle {
                 case .rotate:
-                    drag = .rotate(
-                        stamp: stamp, page: page, center: center, startRotation: stamp.rotation,
-                        startAngle: atan2(pagePoint.y - center.y, pagePoint.x - center.x))
+                    if shape.canRotate {
+                        drag = .rotate(
+                            shape: shape, page: page, center: center, startRotation: shape.rotation,
+                            startAngle: atan2(pagePoint.y - center.y, pagePoint.x - center.x))
+                    }
                 case .corner:
+                    let arrow = annotation as? ShapeAnnotation
                     drag = .resize(
-                        stamp: stamp, page: page, center: center, startSize: stamp.contentSize,
+                        shape: shape, page: page, center: center, startSize: shape.contentSize,
+                        startWidth: annotation.border?.lineWidth ?? 1,
+                        startStart: arrow?.localStart ?? .zero,
+                        startEnd: arrow?.localEnd ?? .zero,
                         startDistance: max(hypot(pagePoint.x - center.x, pagePoint.y - center.y), 1))
                 }
                 return
@@ -246,20 +263,20 @@ final class AnnotatingPDFView: PDFView {
             refreshSelectionDisplay()
             drag = .move(annotation: annotation, originPage: originPage, original: original, page: target, grab: grab)
 
-        case let .resize(stamp, page, center, startSize, startDistance):
+        case let .resize(shape, page, center, startSize, startWidth, startStart, startEnd, startDistance):
             let point = convert(viewPoint, to: page)
             let scale = min(max(hypot(point.x - center.x, point.y - center.y) / startDistance, 0.15), 12)
-            stamp.contentSize = CGSize(
-                width: max(startSize.width * scale, 16),
-                height: max(startSize.height * scale, 16))
-            stamp.place(around: center, on: page)
+            shape.applyScale(
+                scale, from: startSize, startWidth: startWidth,
+                startStart: startStart, startEnd: startEnd)
+            shape.place(around: center, on: page)
             annotationsChanged(on: page)
             refreshSelectionDisplay()
 
-        case let .rotate(stamp, page, center, startRotation, startAngle):
+        case let .rotate(shape, page, center, startRotation, startAngle):
             let point = convert(viewPoint, to: page)
-            stamp.rotation = startRotation + atan2(point.y - center.y, point.x - center.x) - startAngle
-            stamp.place(around: center, on: page)
+            shape.rotation = startRotation + atan2(point.y - center.y, point.x - center.x) - startAngle
+            shape.place(around: center, on: page)
             annotationsChanged(on: page)
             refreshSelectionDisplay()
 
@@ -302,11 +319,15 @@ final class AnnotatingPDFView: PDFView {
                 onMoveAnnotation?(annotation, page, original, annotation.bounds)
             }
 
-        case let .resize(stamp, page, _, _, _):
-            commitStampEdit(stamp, on: page)
+        case let .resize(shape, page, _, _, _, _, _, _):
+            if let annotation = shape as? PDFAnnotation {
+                commitStampEdit(annotation, on: page)
+            }
 
-        case let .rotate(stamp, page, _, _, _):
-            commitStampEdit(stamp, on: page)
+        case let .rotate(shape, page, _, _, _):
+            if let annotation = shape as? PDFAnnotation {
+                commitStampEdit(annotation, on: page)
+            }
 
         case let .markup(page, start, end, preview):
             if let preview {
@@ -375,19 +396,76 @@ final class AnnotatingPDFView: PDFView {
             }
             return
         }
-        // Esc: 선택 해제
-        if event.keyCode == 53, selectedAnnotation != nil {
-            deselectAnnotation()
+        // Esc: 선택을 풀고, 선·도형·형광펜 같은 도구도 끈다.
+        if event.keyCode == 53 {
+            cancelActiveTool()
             return
         }
         super.keyDown(with: event)
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        stopEscapeMonitor()
+        if window != nil {
+            startEscapeMonitor()
+            startStrokeObservation()
+        }
+    }
+
+    /// 문서의 선·도형을 화면용으로 숨기고, 확대할 때마다 지정 두께로 다시 그린다.
+    func prepareScreenStrokes() {
+        if let document {
+            AnnotationFactory.prepareScreenDrawing(in: document)
+        }
+        startStrokeObservation()
+        refreshStrokeOverlay()
+    }
+
+    override func annotationsChanged(on page: PDFPage) {
+        AnnotationFactory.hideScreenDrawing(on: page)
+        super.annotationsChanged(on: page)
+        refreshStrokeOverlay()
+    }
+
+    /// 선택과 그리기 도구를 함께 끈다.
+    private func cancelActiveTool() {
+        if selectedAnnotation != nil { deselectAnnotation() }
+        if tool != .select {
+            tool = .select
+            onCancelTool?()
+        }
+    }
+
+    private func startEscapeMonitor() {
+        escapeMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            if let self, event.keyCode == 53, self.tool != .select, self.window?.isKeyWindow == true {
+                if NSApp.modalWindow != nil || self.window?.attachedSheet != nil {
+                    return event
+                }
+                if let responder = self.window?.firstResponder,
+                   responder is NSTextView || responder is NSTextField {
+                    return event
+                }
+                self.cancelActiveTool()
+                return nil
+            }
+            return event
+        }
+    }
+
+    private func stopEscapeMonitor() {
+        if let escapeMonitor {
+            NSEvent.removeMonitor(escapeMonitor)
+            self.escapeMonitor = nil
+        }
     }
 
     override func resetCursorRects() {
         super.resetCursorRects()
         switch tool {
         case .text: addCursorRect(bounds, cursor: .iBeam)
-        case .draw, .line, .arrow, .rectangle, .circle, .ellipse, .highlight, .underline, .note, .signature, .image:
+        case .draw, .line, .arrow, .rectangle, .roundedRectangle, .circle, .ellipse, .highlight, .underline, .note, .signature, .image:
             addCursorRect(bounds, cursor: .crosshair)
         case .select: break
         }
@@ -396,8 +474,11 @@ final class AnnotatingPDFView: PDFView {
     // MARK: - 선택 표시 (오버레이)
 
     private let overlay = SelectionOverlayView()
+    private let strokeOverlay = StrokeRedrawView()
     private var scrollObservation: Task<Void, Never>?
     private var scaleObservation: Task<Void, Never>?
+    private var strokeScrollObservation: Task<Void, Never>?
+    private var strokeScaleObservation: Task<Void, Never>?
 
     /// 선택된 주석의 테두리를 뷰 좌표로 변환해 오버레이에 반영한다. (회전/확대/스크롤에 안전)
     func updateOverlay() {
@@ -407,11 +488,13 @@ final class AnnotatingPDFView: PDFView {
             overlay.rotatePoint = nil
             return
         }
-        if let stamp = annotation as? ImageStampAnnotation {
+        if let shape = annotation as? TransformableAnnotation {
             overlay.rect = nil
-            overlay.corners = stamp.corners().map { convert($0, from: page) }
+            overlay.corners = shape.corners().map { convert($0, from: page) }
             let offset = 22 / max(scaleFactor, 0.05)
-            overlay.rotatePoint = convert(stamp.rotateHandle(screenOffset: offset), from: page)
+            overlay.rotatePoint = shape.canRotate
+                ? convert(shape.rotateHandle(screenOffset: offset), from: page)
+                : nil
             return
         }
         overlay.corners = []
@@ -424,13 +507,15 @@ final class AnnotatingPDFView: PDFView {
         case rotate
     }
 
-    /// 선택된 이미지의 모서리 또는 회전 손잡이.
+    /// 선택된 이미지·사각형·원·타원·화살표의 모서리 또는 회전 손잡이.
     private func stampHandle(at viewPoint: CGPoint) -> StampHandle? {
-        guard let stamp = selectedAnnotation as? ImageStampAnnotation, let page = selectedPage else { return nil }
+        guard let shape = selectedAnnotation as? TransformableAnnotation, let page = selectedPage else { return nil }
         let offset = 22 / max(scaleFactor, 0.05)
-        let rotate = convert(stamp.rotateHandle(screenOffset: offset), from: page)
-        if hypot(viewPoint.x - rotate.x, viewPoint.y - rotate.y) <= 12 { return .rotate }
-        for corner in stamp.corners() {
+        if shape.canRotate {
+            let rotate = convert(shape.rotateHandle(screenOffset: offset), from: page)
+            if hypot(viewPoint.x - rotate.x, viewPoint.y - rotate.y) <= 12 { return .rotate }
+        }
+        for corner in shape.corners() {
             let view = convert(corner, from: page)
             if hypot(viewPoint.x - view.x, viewPoint.y - view.y) <= 12 { return .corner }
         }
@@ -444,16 +529,20 @@ final class AnnotatingPDFView: PDFView {
         let changed = now.bounds != editStart.bounds
             || now.rotation != editStart.rotation
             || now.imageSize != editStart.imageSize
+            || now.size != editStart.size
+            || now.shapeStart != editStart.shapeStart
+            || now.shapeEnd != editStart.shapeEnd
         if changed {
             onCommitGeometry?(stamp, page, editStart, now)
         }
     }
 
     private func startOverlay() {
+        startStrokeObservation()
         if overlay.superview == nil {
             overlay.frame = bounds
             overlay.autoresizingMask = [.width, .height]
-            addSubview(overlay, positioned: .above, relativeTo: nil)
+            addSubview(overlay, positioned: .above, relativeTo: strokeOverlay)
         }
         if scrollObservation == nil, let clip = documentView?.enclosingScrollView?.contentView {
             scrollObservation = Task { [weak self] in
@@ -480,10 +569,49 @@ final class AnnotatingPDFView: PDFView {
         overlay.rect = nil
     }
 
+    private func startStrokeObservation() {
+        if strokeOverlay.superview == nil {
+            strokeOverlay.pdfView = self
+            strokeOverlay.frame = bounds
+            strokeOverlay.autoresizingMask = [.width, .height]
+            addSubview(strokeOverlay, positioned: .above, relativeTo: nil)
+        }
+        if strokeScrollObservation == nil, let clip = documentView?.enclosingScrollView?.contentView {
+            strokeScrollObservation = Task { [weak self] in
+                for await _ in NotificationCenter.default.notifications(named: NSView.boundsDidChangeNotification, object: clip) {
+                    self?.refreshStrokeOverlay()
+                    self?.updateOverlay()
+                }
+            }
+        }
+        if strokeScaleObservation == nil {
+            strokeScaleObservation = Task { [weak self] in
+                if let self {
+                    for await _ in NotificationCenter.default.notifications(named: .PDFViewScaleChanged, object: self) {
+                        self.refreshStrokeOverlay()
+                        self.updateOverlay()
+                    }
+                }
+            }
+        }
+    }
+
+    func refreshStrokeOverlay() {
+        strokeOverlay.needsDisplay = true
+    }
+
     override func layout() {
         super.layout()
+        startStrokeObservation()
         updateOverlay()
+        refreshStrokeOverlay()
         onBoundsLayout?()
+    }
+
+    deinit {
+        if let escapeMonitor {
+            NSEvent.removeMonitor(escapeMonitor)
+        }
     }
 
     // MARK: - 보조
@@ -517,6 +645,7 @@ final class AnnotatingPDFView: PDFView {
         case .line: return .line
         case .arrow: return .arrow
         case .rectangle: return .rectangle
+        case .roundedRectangle: return .roundedRectangle
         case .circle: return .circle
         case .ellipse: return .ellipse
         case .select, .text, .draw, .highlight, .underline, .note, .signature, .image: return nil
@@ -531,6 +660,47 @@ final class AnnotatingPDFView: PDFView {
     private func editableAnnotation(on page: PDFPage, at point: CGPoint) -> PDFAnnotation? {
         page.annotations.reversed().first {
             AnnotationFactory.isEditable($0) && $0.bounds.insetBy(dx: -4, dy: -4).contains(point)
+        }
+    }
+}
+
+/// 확대해도 지정한 선 두께를 유지하도록, 숨긴 선·도형을 뷰 좌표로 다시 그린다.
+private final class StrokeRedrawView: NSView {
+    weak var pdfView: AnnotatingPDFView?
+
+    override var isFlipped: Bool { superview?.isFlipped ?? false }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func draw(_ dirtyRect: NSRect) {
+        if let pdfView, let document = pdfView.document {
+            let pages = pdfView.visiblePages.isEmpty
+                ? (0..<document.pageCount).compactMap { document.page(at: $0) }
+                : pdfView.visiblePages
+            for page in pages {
+                for annotation in page.annotations where AnnotationFactory.isScreenRedrawn(annotation) {
+                    if let shape = annotation as? ShapeAnnotation {
+                        shape.drawOnScreen(in: pdfView, page: page)
+                    }
+                    else if AnnotationFactory.isInk(annotation) {
+                        drawInk(annotation, on: page, in: pdfView)
+                    }
+                }
+            }
+        }
+    }
+
+    private func drawInk(_ annotation: PDFAnnotation, on page: PDFPage, in pdfView: PDFView) {
+        let width = AnnotationFactory.screenStrokeWidth(
+            of: annotation, scale: max(pdfView.scaleFactor, 0.05))
+        AnnotationFactory.highlightDrawColor(of: annotation).setStroke()
+        for path in AnnotationFactory.pageInkPaths(of: annotation) {
+            let viewPath = AnnotationFactory.viewPath(path, from: page, in: pdfView)
+            guard let strokePath = AnnotationFactory.copiedPath(viewPath) else { continue }
+            strokePath.lineWidth = width
+            strokePath.lineCapStyle = .round
+            strokePath.lineJoinStyle = .round
+            strokePath.stroke()
         }
     }
 }

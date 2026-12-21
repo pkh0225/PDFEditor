@@ -276,7 +276,9 @@ final class PDFEditorModel {
         savedTopID = nil
         setTool(.select)
         pdfView.deselectAnnotation()
+        AnnotationFactory.prepareScreenDrawing(in: doc)
         pdfView.document = doc
+        pdfView.prepareScreenStrokes()
         // 문서를 열 때는 항상 화면을 꽉 채우는 맞춤 보기로 시작한다.
         fitToWindow()
         // 뷰가 막 화면에 올라온 경우 크기가 확정된 뒤 한 번 더 맞춘다.
@@ -960,6 +962,9 @@ final class PDFEditorModel {
     func setTool(_ newTool: EditTool) {
         tool = newTool
         pdfView.tool = newTool
+        if newTool != .select {
+            pdfView.window?.makeFirstResponder(pdfView)
+        }
     }
 
     /// 같은 도구를 다시 누르면 기본 도구로 돌아간다.
@@ -972,7 +977,7 @@ final class PDFEditorModel {
     /// 상단 바 색 버튼에 표시할 색
     var defaultColorForCurrentTool: NSColor {
         switch tool {
-        case .draw, .line, .arrow, .rectangle, .circle, .ellipse: return inkColor
+        case .draw, .line, .arrow, .rectangle, .roundedRectangle, .circle, .ellipse: return inkColor
         case .highlight, .underline, .note: return markupColor
         case .select, .text, .signature, .image: return textColor
         }
@@ -1022,6 +1027,9 @@ final class PDFEditorModel {
         }
         pdfView.onShape = { [weak self] page, kind, start, end in
             self?.addShape(kind, on: page, from: start, to: end)
+        }
+        pdfView.onCancelTool = { [weak self] in
+            self?.setTool(.select)
         }
         pdfView.onPlaceNote = { [weak self] page, point in
             self?.placeNote(on: page, at: point)
@@ -1358,19 +1366,24 @@ final class PDFEditorModel {
     func printDocument() {
         guard let document else { return }
         let info = (NSPrintInfo.shared.copy() as? NSPrintInfo) ?? NSPrintInfo()
-        guard let operation = document.printOperation(
-            for: info, scalingMode: .pageScaleDownToFit, autoRotate: true
-        ) else {
-            showError("인쇄를 시작할 수 없습니다.")
-            return
+        AnnotationFactory.withScreenDrawingVisible(in: document) {
+            if let operation = document.printOperation(
+                for: info, scalingMode: .pageScaleDownToFit, autoRotate: true
+            ) {
+                operation.jobTitle = fileURL?.lastPathComponent ?? "제목 없음.pdf"
+                if let window = pdfView.window {
+                    // 창에 붙는 시트 형태로 인쇄 대화상자를 띄운다.
+                    operation.runModal(for: window, delegate: nil, didRun: nil, contextInfo: nil)
+                }
+                else {
+                    operation.run()
+                }
+            }
+            else {
+                showError("인쇄를 시작할 수 없습니다.")
+            }
         }
-        operation.jobTitle = fileURL?.lastPathComponent ?? "제목 없음.pdf"
-        if let window = pdfView.window {
-            // 창에 붙는 시트 형태로 인쇄 대화상자를 띄운다.
-            operation.runModal(for: window, delegate: nil, didRun: nil, contextInfo: nil)
-        } else {
-            operation.run()
-        }
+        pdfView.prepareScreenStrokes()
     }
 
     // MARK: - 페이지를 이미지로 저장
@@ -1415,6 +1428,7 @@ final class PDFEditorModel {
                 failed.append("\(index + 1)페이지")
             }
         }
+        pdfView.prepareScreenStrokes()
         let savedCount = indices.count - failed.count
         if failed.isEmpty {
             let alert = NSAlert()
@@ -1463,7 +1477,9 @@ final class PDFEditorModel {
         graphics.cgContext.fill(CGRect(x: 0, y: 0, width: pixelsWide, height: pixelsHigh))
         graphics.cgContext.saveGState()
         graphics.cgContext.scaleBy(x: scale, y: scale)
-        page.draw(with: .cropBox, to: graphics.cgContext)
+        AnnotationFactory.withScreenDrawingVisible(on: page) {
+            page.draw(with: .cropBox, to: graphics.cgContext)
+        }
         graphics.cgContext.restoreGState()
         NSGraphicsContext.restoreGraphicsState()
         return rep.representation(using: .jpeg, properties: [.compressionFactor: 0.9])
@@ -1495,10 +1511,14 @@ final class PDFEditorModel {
         guard panel.runModal() == .OK, let url = panel.url else { return }
 
         let output = PDFDocument()
-        for index in indices {
-            guard let page = document.page(at: index)?.copy() as? PDFPage else { continue }
-            output.insert(page, at: output.pageCount)
+        AnnotationFactory.withScreenDrawingVisible(in: document) {
+            for index in indices {
+                if let page = document.page(at: index)?.copy() as? PDFPage {
+                    output.insert(page, at: output.pageCount)
+                }
+            }
         }
+        pdfView.prepareScreenStrokes()
         if output.pageCount == 0 || !output.write(to: url) {
             showError("PDF를 저장하지 못했습니다.")
             return
@@ -1576,38 +1596,46 @@ final class PDFEditorModel {
         guard panel.runModal() == .OK, let url = panel.url else { return }
 
         // 줄이기 전 크기는 지금 저장할 때와 같은 방식으로 잰다.
-        guard let original = document.dataRepresentation(),
-              let compressed = PDFCompressor.compressedData(of: document, strength: strength) else {
-            showError("용량을 줄인 PDF를 만들 수 없습니다.")
-            return
+        let original = AnnotationFactory.withScreenDrawingVisible(in: document) {
+            document.dataRepresentation()
         }
-        // 이미 충분히 압축된 파일은 다시 압축하면 오히려 커질 수 있다. 그럴 때는 줄이지 않은 데이터를 쓴다.
-        let reduced = compressed.count < original.count
-        do {
-            try (reduced ? compressed : original).write(to: url, options: .atomic)
+        let compressed = AnnotationFactory.withScreenDrawingVisible(in: document) {
+            PDFCompressor.compressedData(of: document, strength: strength)
         }
-        catch {
-            showError("저장하지 못했습니다.\n\(error.localizedDescription)")
-            return
-        }
+        pdfView.prepareScreenStrokes()
+        if let originalData = original, let compressedData = compressed {
+            // 이미 충분히 압축된 파일은 다시 압축하면 오히려 커질 수 있다. 그럴 때는 줄이지 않은 데이터를 쓴다.
+            let reduced = compressedData.count < originalData.count
+            do {
+                try (reduced ? compressedData : originalData).write(to: url, options: .atomic)
+            }
+            catch {
+                showError("저장하지 못했습니다.\n\(error.localizedDescription)")
+                return
+            }
 
-        let alert = NSAlert()
-        alert.alertStyle = .informational
-        let before = Self.fileSizeText(original.count)
-        if reduced {
-            let after = Self.fileSizeText(compressed.count)
-            let percent = Int((Double(original.count - compressed.count) / Double(original.count) * 100).rounded())
-            alert.messageText = "용량을 줄여 저장했습니다"
-            alert.informativeText = "\(before) → \(after) (\(percent)% 감소)\n“\(url.lastPathComponent)”"
-        } else {
-            alert.messageText = "이 문서는 용량이 줄지 않았습니다"
-            alert.informativeText = "이미 충분히 압축되어 있어 줄이지 않은 채로 저장했습니다. (\(before))\n“\(url.lastPathComponent)”"
+            let alert = NSAlert()
+            alert.alertStyle = .informational
+            let before = Self.fileSizeText(originalData.count)
+            if reduced {
+                let after = Self.fileSizeText(compressedData.count)
+                let percent = Int((Double(originalData.count - compressedData.count) / Double(originalData.count) * 100).rounded())
+                alert.messageText = "용량을 줄여 저장했습니다"
+                alert.informativeText = "\(before) → \(after) (\(percent)% 감소)\n“\(url.lastPathComponent)”"
+            }
+            else {
+                alert.messageText = "이 문서는 용량이 줄지 않았습니다"
+                alert.informativeText = "이미 충분히 압축되어 있어 줄이지 않은 채로 저장했습니다. (\(before))\n“\(url.lastPathComponent)”"
+            }
+            alert.addButton(withTitle: "Finder에서 보기")
+            let close = alert.addButton(withTitle: "닫기")
+            close.keyEquivalent = "\u{1b}"
+            if alert.runModal() == .alertFirstButtonReturn {
+                NSWorkspace.shared.activateFileViewerSelecting([url])
+            }
         }
-        alert.addButton(withTitle: "Finder에서 보기")
-        let close = alert.addButton(withTitle: "닫기")
-        close.keyEquivalent = "\u{1b}"
-        if alert.runModal() == .alertFirstButtonReturn {
-            NSWorkspace.shared.activateFileViewerSelecting([url])
+        else {
+            showError("용량을 줄인 PDF를 만들 수 없습니다.")
         }
     }
 
@@ -1651,32 +1679,47 @@ final class PDFEditorModel {
     }
 
     private func write(to url: URL, compression: CompressionStrength? = nil) -> Bool {
-        guard let document, let original = document.dataRepresentation() else {
+        guard let document else {
             showError("PDF 데이터를 만들 수 없습니다.")
             return false
         }
-        var data = original
-        if let compression {
-            guard let compressed = PDFCompressor.compressedData(of: document, strength: compression) else {
-                showError("용량을 줄인 PDF를 만들 수 없습니다.")
+        let original = AnnotationFactory.withScreenDrawingVisible(in: document) {
+            document.dataRepresentation()
+        }
+        pdfView.prepareScreenStrokes()
+        if let originalData = original {
+            var data = originalData
+            if let compression {
+                let compressed = AnnotationFactory.withScreenDrawingVisible(in: document) {
+                    PDFCompressor.compressedData(of: document, strength: compression)
+                }
+                pdfView.prepareScreenStrokes()
+                if let compressedData = compressed {
+                    // 이미 충분히 압축된 파일은 다시 압축하면 오히려 커질 수 있다.
+                    if compressedData.count < originalData.count { data = compressedData }
+                }
+                else {
+                    showError("용량을 줄인 PDF를 만들 수 없습니다.")
+                    return false
+                }
+            }
+            do {
+                try data.write(to: url, options: .atomic)
+            }
+            catch {
+                showError("저장하지 못했습니다.\n\(error.localizedDescription)")
                 return false
             }
-            // 이미 충분히 압축된 파일은 다시 압축하면 오히려 커질 수 있다.
-            if compressed.count < original.count { data = compressed }
+            fileURL = url
+            savedTopID = undoStack.last?.id
+            NSDocumentController.shared.noteNewRecentDocumentURL(url)
+            if compression != nil {
+                showCompressionResult(before: originalData.count, after: data.count, url: url)
+            }
+            return true
         }
-        do {
-            try data.write(to: url, options: .atomic)
-        } catch {
-            showError("저장하지 못했습니다.\n\(error.localizedDescription)")
-            return false
-        }
-        fileURL = url
-        savedTopID = undoStack.last?.id
-        NSDocumentController.shared.noteNewRecentDocumentURL(url)
-        if compression != nil {
-            showCompressionResult(before: original.count, after: data.count, url: url)
-        }
-        return true
+        showError("PDF 데이터를 만들 수 없습니다.")
+        return false
     }
 
     /// 용량을 줄여 저장한 결과를 보여 준다.
