@@ -80,12 +80,12 @@ struct ContentView: View {
                               sourceURL: model.fileURL)
             }
         }
-        .onReceive(NotificationCenter.default.publisher(for: .showPDFSplit)) { _ in
-            if model.document != nil { showSplit = true }
+        .onReceive(NotificationCenter.default.publisher(for: .showPDFSplit)) { notification in
+            if let target = notification.object as? PDFEditorModel, target === model, model.document != nil { showSplit = true }
         }
         .dropDestination(for: URL.self) { urls, _ in
             guard let url = urls.first(where: { $0.pathExtension.lowercased() == "pdf" }) else { return false }
-            model.open(url: url)
+            model.requestOpen(url)
             return true
         }
         .hideSystemTextFormattingMenu()
@@ -93,7 +93,7 @@ struct ContentView: View {
 
     private var documentToolbar: some View {
         HStack(spacing: 12) {
-                Button { model.newBlankDocument() } label: {
+                Button { model.requestNewDocument() } label: {
                     Label("새로 만들기", systemImage: "doc.badge.plus")
                 }
                 .featureTooltip("새 PDF 만들기 (⌘N)\n흰색 A4 페이지 한 장으로 새 문서를 시작합니다.")
@@ -159,7 +159,7 @@ struct ContentView: View {
                 Button("PDF 열기…") { model.presentOpenPanel() }
                     .keyboardShortcut(.defaultAction)
                     .featureTooltip("PDF 열기 (⌘O)\n편집할 PDF 파일을 선택합니다.")
-                Button("새 PDF 만들기") { model.newBlankDocument() }
+                Button("새 PDF 만들기") { model.requestNewDocument() }
                     .featureTooltip("새 PDF 만들기 (⌘N)\n흰색 A4 페이지 한 장으로 시작합니다.")
             }
             .controlSize(.large)

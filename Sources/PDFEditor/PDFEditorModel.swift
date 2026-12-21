@@ -83,7 +83,16 @@ struct EditRecord {
 
 @MainActor @Observable
 final class PDFEditorModel {
-    static let shared = PDFEditorModel()
+    private var recoveryID = UUID()
+    var onOpenRequested: ((URL) -> Void)?
+    var onNewRequested: (() -> Void)?
+
+    func requestNewDocument() { onNewRequested?() }
+
+    func requestOpen(_ url: URL) {
+        if let onOpenRequested { onOpenRequested(url) }
+        else { open(url: url) }
+    }
 
     // MARK: - 상태
 
@@ -175,6 +184,18 @@ final class PDFEditorModel {
     private(set) var isFitToWindow = true
     @ObservationIgnored private var lastFitViewWidth: CGFloat = 0
     @ObservationIgnored private var fitScale: CGFloat = 0
+    @ObservationIgnored private weak var fittedPage: PDFPage?
+    @ObservationIgnored private var pageFitTask: Task<Void, Never>?
+    @ObservationIgnored private var needsInitialFit = false
+
+    func prepareInitialDisplay() {
+        guard needsInitialFit, pdfView.window != nil, pdfView.bounds.width > 20,
+              let first = entries.first else { return }
+        needsInitialFit = false
+        pdfView.layoutDocumentView()
+        pdfView.go(to: first.page)
+        if isFitToWindow { applyFitScale(force: true, pageOverride: first.page) }
+    }
     /// 글자 기울기를 맞추는 중인가. 그동안 같은 버튼을 다시 누르지 못하게 한다.
     private(set) var isStraightening = false
     /// 기울기를 맞추는 동안 화면에 보여줄 문구.
@@ -231,6 +252,7 @@ final class PDFEditorModel {
         configureAnnotationCallbacks()
         pdfView.onBoundsLayout = { [weak self] in
             guard let self, self.isFitToWindow, !self.applyingFit else { return }
+            self.prepareInitialDisplay()
             self.applyFitScale()
         }
 
@@ -289,7 +311,7 @@ final class PDFEditorModel {
         panel.canChooseDirectories = false
         panel.message = "열 PDF 파일을 선택하세요"
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        open(url: url)
+        requestOpen(url)
     }
 
     func open(url: URL) {
@@ -332,7 +354,10 @@ final class PDFEditorModel {
     private func load(_ doc: PDFDocument, url: URL?, recovering: Bool = false) {
         recoveryTask?.cancel()
         recoveryTask = nil
-        if !recovering, document != nil { RecoveryStore.clear() }
+        if !recovering, document != nil {
+            RecoveryStore.clear(recoveryID)
+            recoveryID = UUID()
+        }
         recoveredDirty = recovering
         lastFitViewWidth = 0
         fitScale = 0
@@ -343,6 +368,7 @@ final class PDFEditorModel {
         findMatchPosition = 0
         findQuery = ""
         document = doc
+        needsInitialFit = true
         fileURL = url
         entries = (0..<doc.pageCount).compactMap { doc.page(at: $0) }.map(PageEntry.init)
         undoStack = []
@@ -417,6 +443,14 @@ final class PDFEditorModel {
     }
 
     private func pdfPageChanged() {
+        if isFitToWindow, let page = pdfView.currentPage, page !== fittedPage {
+            pageFitTask?.cancel()
+            pageFitTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .milliseconds(150))
+                guard !Task.isCancelled, let self, self.isFitToWindow else { return }
+                self.applyFitScale(force: true)
+            }
+        }
         guard .now >= ignorePageChangesUntil else { return }
         guard let page = pdfView.currentPage,
               let entry = entries.first(where: { $0.page === page }) else { return }
@@ -731,7 +765,7 @@ final class PDFEditorModel {
         guard isEdited else {
             recoveryTask?.cancel()
             recoveryTask = nil
-            RecoveryStore.clear()
+            RecoveryStore.clear(recoveryID)
             return
         }
         guard recoveryTask == nil else { return }
@@ -747,11 +781,11 @@ final class PDFEditorModel {
         guard isEdited, let document else { return }
         let data = AnnotationFactory.withScreenDrawingVisible(in: document) { document.dataRepresentation() }
         pdfView.prepareScreenStrokes()
-        if let data { try? RecoveryStore.save(data, source: fileURL) }
+        if let data { try? RecoveryStore.save(data, source: fileURL, id: recoveryID) }
     }
 
-    func offerRecovery() {
-        guard let recovery = RecoveryStore.read() else { return }
+    func offerRecovery(_ id: UUID) {
+        guard let recovery = RecoveryStore.read(id) else { return }
         let alert = NSAlert()
         alert.messageText = "저장되지 않은 편집 사본이 있습니다"
         alert.informativeText = "\(recovery.date.formatted())에 자동 저장한 사본을 복구할까요?"
@@ -765,9 +799,10 @@ final class PDFEditorModel {
                 return
             }
             guard confirmDiscardIfNeeded() else { return }
+            recoveryID = id
             load(doc, url: recovery.source, recovering: true)
         case .alertSecondButtonReturn:
-            RecoveryStore.clear()
+            RecoveryStore.clear(id)
         default:
             break
         }
@@ -776,7 +811,7 @@ final class PDFEditorModel {
     func clearRecoveryAfterDiscard() {
         recoveryTask?.cancel()
         recoveryTask = nil
-        RecoveryStore.clear()
+        RecoveryStore.clear(recoveryID)
     }
 
     func undo() {
@@ -1011,21 +1046,21 @@ final class PDFEditorModel {
     }
 
     /// 맞춤 모드일 때, 현재 페이지 너비가 창 너비와 같아지도록 배율을 적용한다.
-    private func applyFitScale(force: Bool = false) {
+    private func applyFitScale(force: Bool = false, pageOverride: PDFPage? = nil) {
         guard isFitToWindow, !applyingFit else { return }
-        guard let page = pdfView.currentPage ?? document?.page(at: 0) else { return }
+        guard let page = pageOverride ?? pdfView.currentPage ?? document?.page(at: 0) else { return }
         let currentWidth = displayWidth(of: page)
         guard currentWidth > 0 else { return }
 
-        // 연속 보기에서는 가장 넓은 페이지도 스크롤 영역 안에 들어와야 한다.
-        let widest = entries.map { displayWidth(of: $0.page) }.max() ?? currentWidth
+        // 현재 페이지의 회전된 너비를 기준으로 맞춘다.
         let viewport = pdfView.bounds.width
         guard viewport > 20, force || abs(viewport - lastFitViewWidth) > 0.5 else { return }
         let margins = pdfView.pageBreakMargins
         let scrollerWidth = NSScroller.scrollerWidth(for: .regular, scrollerStyle: .legacy)
         let available = viewport - (pdfView.displaysPageBreaks ? margins.left + margins.right : 0) - scrollerWidth - 2
-        guard available > 0, available.isFinite, widest > 0 else { return }
-        let scale = min(max(available / widest, pdfView.minScaleFactor), pdfView.maxScaleFactor)
+        guard available > 0, available.isFinite else { return }
+        let scale = min(max(available / currentWidth, pdfView.minScaleFactor), pdfView.maxScaleFactor)
+        fittedPage = page
         lastFitViewWidth = viewport
         fitScale = scale
         guard abs(pdfView.scaleFactor - scale) > 0.0001 else {
@@ -2011,7 +2046,7 @@ final class PDFEditorModel {
             recoveredDirty = false
             recoveryTask?.cancel()
             recoveryTask = nil
-            RecoveryStore.clear()
+            RecoveryStore.clear(recoveryID)
             NSDocumentController.shared.noteNewRecentDocumentURL(url)
             if compression != nil {
                 showCompressionResult(before: originalData.count, after: data.count, url: url)
