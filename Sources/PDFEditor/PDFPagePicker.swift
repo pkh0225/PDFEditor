@@ -36,6 +36,7 @@ enum PDFPagePicker {
 
 /// 선택 개수 줄과 썸네일 격자를 담은 선택 창 내용.
 @MainActor
+/// 페이지 미리보기와 전체 선택 조작을 제공한다.
 private final class PagePickerView: NSView {
     private static let viewSize = NSSize(width: 560, height: 400)
     private static let headerHeight: CGFloat = 32
@@ -168,12 +169,14 @@ private final class PagePickerView: NSView {
 
 /// 위에서 아래로 배치하는 격자 바탕 뷰.
 @MainActor
+/// 페이지 선택 격자를 위쪽부터 배치한다.
 private final class FlippedView: NSView {
     override var isFlipped: Bool { true }
 }
 
 /// 썸네일 한 장. 누르면 target/action으로 알린다.
 @MainActor
+/// 페이지 미리보기와 선택 상태를 표시한다.
 private final class PageChoiceCell: NSControl {
     static let cellSize = NSSize(width: 112, height: 160)
 

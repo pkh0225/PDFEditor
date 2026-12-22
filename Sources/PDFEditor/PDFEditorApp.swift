@@ -1,7 +1,9 @@
 import AppKit
 import SwiftUI
 
+/// 문서 화면과 창 제목을 연결한다.
 private struct DocumentWindowContent: View {
+    /// 화면과 기능에서 사용하는 PDF 편집 상태다.
     let model: PDFEditorModel
     let onTitle: (String) -> Void
 
@@ -12,7 +14,9 @@ private struct DocumentWindowContent: View {
 }
 
 @MainActor
+/// 독립 편집 모델을 문서 창에 연결한다.
 private final class DocumentWindowController: NSWindowController {
+    /// 화면과 기능에서 사용하는 PDF 편집 상태다.
     let model = PDFEditorModel()
 
     init(delegate: DocumentCoordinator) {
@@ -44,13 +48,16 @@ private final class DocumentWindowController: NSWindowController {
     required init?(coder: NSCoder) { nil }
 }
 
+/// 앱 메뉴에서 실행할 동작을 보관한다.
 private final class MenuAction: NSObject {
     let run: @MainActor () -> Void
     init(_ run: @escaping @MainActor () -> Void) { self.run = run }
 }
 
 @MainActor
+/// 문서 창과 탭의 생성, 전환, 종료를 관리한다.
 final class DocumentCoordinator: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemValidation {
+    /// 열려 있는 문서 창의 관리 객체 목록이다.
     private var controllers: [DocumentWindowController] = []
     private var aboutWindow: NSWindow?
 
@@ -94,6 +101,7 @@ final class DocumentCoordinator: NSObject, NSApplicationDelegate, NSWindowDelega
         if let window = notification.object as? NSWindow { refreshFitAfterShowing(window) }
     }
 
+    /// 창이 표시된 뒤 초기 화면 맞춤을 적용한다.
     private func refreshFitAfterShowing(_ window: NSWindow) {
         DispatchQueue.main.async { [weak self, weak window] in
             guard let self, let window,
@@ -104,10 +112,12 @@ final class DocumentCoordinator: NSObject, NSApplicationDelegate, NSWindowDelega
         }
     }
 
+    /// 지정한 창 그룹에 새 문서 탭을 연다.
     func newTab(in anchor: NSWindow?) {
         show(DocumentWindowController(delegate: self), in: anchor)
     }
 
+    /// 새 빈 PDF 문서를 탭으로 연다.
     func newDocument(in anchor: NSWindow?) {
         if let existing = controllers.first(where: { $0.window === anchor }), existing.model.document == nil {
             existing.model.newBlankDocument()
@@ -119,6 +129,7 @@ final class DocumentCoordinator: NSObject, NSApplicationDelegate, NSWindowDelega
         if controller.model.document != nil { show(controller, in: anchor) }
     }
 
+    /// 파일에서 PDF를 읽어 현재 편집 모델에 연다.
     func open(_ url: URL, in anchor: NSWindow?) {
         if let existing = controllers.first(where: { $0.window === anchor }), existing.model.document == nil {
             existing.model.open(url: url)
@@ -138,6 +149,7 @@ final class DocumentCoordinator: NSObject, NSApplicationDelegate, NSWindowDelega
     func windowDidResize(_ notification: Notification) { rememberFrame(notification) }
     func windowDidMove(_ notification: Notification) { rememberFrame(notification) }
 
+    /// 문서 창의 크기와 위치를 다음 실행을 위해 저장한다.
     private func rememberFrame(_ notification: Notification) {
         guard let window = notification.object as? NSWindow,
               controllers.contains(where: { $0.window === window }) else { return }
@@ -235,12 +247,14 @@ final class DocumentCoordinator: NSObject, NSApplicationDelegate, NSWindowDelega
         NSApp.windowsMenu = windows
     }
 
+    /// 같은 창 그룹의 다음 또는 이전 탭을 활성화한다.
     private func cycleTab(_ direction: Int) {
         guard let window = active?.window, let tabs = window.tabbedWindows,
               let index = tabs.firstIndex(where: { $0 === window }), tabs.count > 1 else { return }
         tabs[(index + direction + tabs.count) % tabs.count].makeKeyAndOrderFront(nil)
     }
 
+    /// 현재 탭을 독립된 문서 창으로 분리한다.
     private func detachTab() {
         guard let window = active?.window, let group = window.tabGroup, group.windows.count > 1 else { return }
         group.removeWindow(window)

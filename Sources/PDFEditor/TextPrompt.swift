@@ -117,6 +117,7 @@ extension TextPrompt {
 
 /// 색 견본만 있는 폼
 @MainActor
+/// 주석 색상을 선택하는 입력 영역이다.
 private final class ColorOnlyForm: NSView {
     private(set) var color: NSColor
     private var swatches: [SwatchButton] = []
@@ -157,6 +158,7 @@ private final class ColorOnlyForm: NSView {
 /// 입력창 안에 들어가는 폼: (텍스트 입력칸) + 색상 견본 + 크기/굵기 선택.
 /// `text`가 nil이면 입력칸 없이 색상과 크기만 보여준다.
 @MainActor
+/// 텍스트 내용과 글자 스타일을 입력받는다.
 private final class TextPromptForm: NSView {
     let textView = NSTextView()
     private(set) var color: NSColor
@@ -273,6 +275,7 @@ private final class TextPromptForm: NSView {
 
 /// 도형 수정 폼. 테두리 색, 채우기 색, 선 굵기.
 @MainActor
+/// 도형의 선 굵기와 채우기 색을 입력받는다.
 private final class ShapeStyleForm: NSView {
     private(set) var color: NSColor
     private(set) var width: CGFloat

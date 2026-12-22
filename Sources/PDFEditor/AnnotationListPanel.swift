@@ -1,6 +1,7 @@
 import PDFKit
 import SwiftUI
 
+/// 주석 목록에서 사용할 종류를 분류한다.
 private enum AnnotationKind: String, CaseIterable, Identifiable {
     case text = "텍스트", note = "메모", markup = "형광펜·밑줄", shape = "도형", ink = "손글씨", image = "이미지", other = "기타"
     var id: Self { self }
@@ -16,6 +17,7 @@ private enum AnnotationKind: String, CaseIterable, Identifiable {
     }
 }
 
+/// 주석과 해당 페이지 정보를 목록 항목으로 묶는다.
 private struct AnnotationRow: Identifiable {
     let entry: PageEntry
     let pageNumber: Int
@@ -26,6 +28,7 @@ private struct AnnotationRow: Identifiable {
 
 /// 문서의 주석을 찾아 해당 위치로 이동하는 목록이다.
 struct AnnotationListPanel: View {
+    /// 화면과 기능에서 사용하는 PDF 편집 상태다.
     let model: PDFEditorModel
     @State private var query = ""
     @State private var filter: AnnotationKind?

@@ -8,6 +8,7 @@ extension View {
     }
 }
 
+/// 마우스를 올린 동안 기능 설명 창을 표시한다.
 private struct FeatureTooltipModifier: ViewModifier {
     let text: String
     @State private var presenter = TooltipPresenter()
@@ -24,6 +25,7 @@ private struct FeatureTooltipModifier: ViewModifier {
 }
 
 @MainActor
+/// 툴팁 표시 지연과 창의 수명을 관리한다.
 private final class TooltipPresenter {
     private var pending: Task<Void, Never>?
     private var panel: NSPanel?

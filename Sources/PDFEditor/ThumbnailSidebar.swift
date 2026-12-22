@@ -5,6 +5,7 @@ import SwiftUI
 /// 왼쪽 썸네일 목록. 행을 우클릭하면 삭제/추가/회전 메뉴가 나타난다.
 /// ⌘클릭·⇧클릭으로 여러 장을 고르면 삭제·회전·이동이 고른 페이지 모두에 적용된다.
 struct ThumbnailSidebar: View {
+    /// 화면과 기능에서 사용하는 PDF 편집 상태다.
     let model: PDFEditorModel
 
     var body: some View {
@@ -131,6 +132,7 @@ struct ThumbnailSidebar: View {
     }
 }
 
+/// 현재 페이지와 선택 상태를 썸네일 한 행에 표시한다.
 private struct ThumbnailRow: View {
     let entry: PageEntry
     let number: Int

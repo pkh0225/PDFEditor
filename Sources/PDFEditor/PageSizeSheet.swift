@@ -3,6 +3,7 @@ import PDFKit
 
 /// 선택한 페이지의 용지 크기를 지정한다.
 struct PageSizeSheet: View {
+    /// 화면과 기능에서 사용하는 PDF 편집 상태다.
     let model: PDFEditorModel
     @Environment(\.dismiss) private var dismiss
     @State private var preset: PaperSize = .a4

@@ -58,6 +58,7 @@ struct SplitPDFSheet: View {
         .interactiveDismissDisabled(working)
     }
 
+    /// 분할 결과 폴더를 선택하고 파일 저장을 시작한다.
     private func chooseFolder() {
         guard let pagesPerFile else { return }
         let panel = NSOpenPanel()

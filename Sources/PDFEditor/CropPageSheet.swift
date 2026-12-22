@@ -4,6 +4,7 @@ import SwiftUI
 /// 현재 페이지에서 남길 영역을 드래그해 고른다.
 struct CropPageSheet: View {
     let entry: PageEntry
+    /// 화면과 기능에서 사용하는 PDF 편집 상태다.
     let model: PDFEditorModel
     @Environment(\.dismiss) private var dismiss
     @State private var selection = CGRect(x: 0, y: 0, width: 1, height: 1)

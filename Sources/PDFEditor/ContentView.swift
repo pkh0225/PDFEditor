@@ -21,7 +21,9 @@ struct PDFKitView: NSViewRepresentable {
     func updateNSView(_ nsView: PDFView, context: Context) {}
 }
 
+/// 문서 편집 화면과 각종 설정 창을 구성한다.
 struct ContentView: View {
+    /// 화면과 기능에서 사용하는 PDF 편집 상태다.
     let model: PDFEditorModel
     @State private var showSplit = false
 
@@ -191,6 +193,7 @@ private struct InitialSplitWidth: NSViewRepresentable {
 
 /// 본문 검색 칸. ⌘F로 열고, Return은 다음 일치, Esc는 닫기.
 private struct FindBar: View {
+    /// 화면과 기능에서 사용하는 PDF 편집 상태다.
     let model: PDFEditorModel
     @FocusState private var focused: Bool
     /// 모델과 왕복하면 입력 중이던 뒷글자가 잘리므로, 칸의 글자는 여기에 둔다.
