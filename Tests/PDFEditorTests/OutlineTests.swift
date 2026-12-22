@@ -220,6 +220,32 @@ final class OutlineTests: XCTestCase {
         }
     }
 
+    /// 왼쪽 목록이 최대 너비로 펼쳐졌다가 줄어든 적이 있어, 첫 배치부터 기본 너비인지 확인한다.
+    func testSidebarStartsAtDefaultWidth() throws {
+        for width in [900.0, 1800] {
+            _ = try open(pages: 5)
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: width, height: 700),
+                                  styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            defer { window.close() }
+            window.contentView = NSHostingView(rootView: ContentView(model: model))
+            window.orderFront(nil)
+            window.contentView?.layoutSubtreeIfNeeded()
+            let split = try XCTUnwrap(splitView(in: window.contentView))
+            let sidebar = try XCTUnwrap(split.arrangedSubviews.first)
+            for _ in 0..<80 {
+                XCTAssertEqual(sidebar.frame.width, 180, accuracy: 1)
+                settle(0.005)
+            }
+            // 처음 배치가 끝나면 구분선으로 기본 너비보다 넓힐 수 있다.
+            split.setPosition(300, ofDividerAt: 0)
+            settle()
+            XCTAssertEqual(sidebar.frame.width, 300, accuracy: 1)
+            model.clearRecoveryAfterDiscard()
+            model = PDFEditorModel()
+        }
+    }
+
     // MARK: - 도우미
 
     private var labels: [String] {

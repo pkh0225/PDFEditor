@@ -38,9 +38,7 @@ struct ContentView: View {
                 // HSplitView: 가운데 구분선을 드래그해 좌우 크기를 조절할 수 있다.
                 HSplitView {
                     LeftSidebar(model: model)
-                        .frame(minWidth: 120, idealWidth: 180, maxWidth: 420)
-                        // HSplitView는 idealWidth를 따르지 않아 처음 너비를 직접 맞춘다.
-                        .background(InitialSplitWidth(width: 180))
+                        .modifier(SidebarWidth())
 
                     VStack(spacing: 0) {
                         DetailToolbar(model: model)
@@ -170,15 +168,31 @@ struct ContentView: View {
     }
 }
 
+/// 왼쪽 칸의 너비 범위. HSplitView는 idealWidth를 따르지 않고 처음에 최대 너비로 펼치므로,
+/// 처음 배치가 끝날 때까지 최대 너비를 기본 너비로 묶어 넓게 보였다가 줄어들지 않게 한다.
+private struct SidebarWidth: ViewModifier {
+    private static let initialWidth: CGFloat = 180
+    @State private var isPositioned = false
+
+    func body(content: Content) -> some View {
+        content
+            .frame(minWidth: 120, idealWidth: Self.initialWidth, maxWidth: isPositioned ? 420 : Self.initialWidth)
+            .background(InitialSplitWidth(width: Self.initialWidth) { isPositioned = true })
+    }
+}
+
 /// HSplitView 왼쪽 칸의 처음 너비를 맞춘다. 창이 처음 자리를 잡은 뒤 한 번만 적용한다.
 private struct InitialSplitWidth: NSViewRepresentable {
     let width: CGFloat
+    /// 너비를 맞춘 뒤 호출한다. 분할 뷰를 찾지 못해도 호출해 너비 제한이 남지 않게 한다.
+    let onFinish: () -> Void
 
     func makeNSView(context: Context) -> NSView {
         let view = NSView()
         Task { @MainActor in
             // 창이 화면에 올라와 분할 뷰가 크기를 잡은 뒤에 옮긴다.
             try? await Task.sleep(for: .milliseconds(50))
+            defer { onFinish() }
             var current: NSView? = view
             while let node = current, !(node is NSSplitView) {
                 current = node.superview
