@@ -1214,6 +1214,8 @@ final class PDFEditorModel {
                 }
             }
             entries = to
+            // 보고 있던 페이지의 자리가 바뀌었으면 화면도 따라간다.
+            focus = to.first { $0.id == selectedID }
 
         case let .addAnnotation(annotation, entry):
             entry.page.addAnnotation(annotation)
