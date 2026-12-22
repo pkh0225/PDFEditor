@@ -65,5 +65,45 @@ final class InitialPageTests: XCTestCase {
         XCTAssertTrue(model.pdfView.currentPage === model.entries[2].page)
     }
 
+    /// 페이지를 옮기면 본문도 옮긴 페이지를 보여 줘야 한다. 되돌릴 때도 같다.
+    func testMovedPageStaysVisible() throws {
+        for size in [CGSize(width: 300, height: 300), CGSize(width: 595, height: 842)] {
+            let document = PDFDocument()
+            for index in 0..<5 { document.insert(try XCTUnwrap(ImagePageFactory.makeBlankPage(size: size)), at: index) }
+            let url = FileManager.default.temporaryDirectory.appendingPathComponent("PDFEditorTests-\(UUID().uuidString).pdf")
+            try XCTUnwrap(document.dataRepresentation()).write(to: url)
+            defer { try? FileManager.default.removeItem(at: url) }
+            let model = PDFEditorModel()
+            defer { model.clearRecoveryAfterDiscard() }
+            model.open(url: url)
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1100, height: 760), styleMask: [.titled, .resizable],
+                                  backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            defer { window.close() }
+            window.contentView = NSHostingView(rootView: ContentView(model: model))
+            window.orderFront(nil)
+            settle(0.6)
+            func check(_ step: String, at index: Int) {
+                settle(0.6)
+                XCTAssertEqual(model.selectedIndex, index, "\(size) \(step)")
+                let page = model.entries[index].page, view = model.pdfView
+                let shown = view.convert(page.bounds(for: .cropBox), from: page).intersection(view.bounds)
+                XCTAssertGreaterThan(shown.height, view.bounds.height * 0.4, "\(size) \(step)")
+            }
+            model.move(fromOffsets: [0], toOffset: 5)
+            check("맨 뒤로 끌기", at: 4)
+            model.undo()
+            check("되돌리기", at: 0)
+            model.redo()
+            check("다시 실행", at: 4)
+            model.moveToFirst(model.entries[4])
+            check("맨 앞으로", at: 0)
+            model.moveToLast(model.entries[0])
+            check("맨 뒤로", at: 4)
+            model.move([model.entries[4]], .first)
+            check("메뉴로 맨 앞", at: 0)
+        }
+    }
+
     private func settle(_ seconds: TimeInterval) { RunLoop.main.run(until: Date().addingTimeInterval(seconds)) }
 }
