@@ -45,6 +45,8 @@ enum PageEdit {
     case modifyAnnotation(annotation: PDFAnnotation, entry: PageEntry, from: AnnotationSnapshot, to: AnnotationSnapshot)
     /// 주석을 다른 페이지로 옮긴다.
     case relocateAnnotation(annotation: PDFAnnotation, from: AnnotationLocation, to: AnnotationLocation)
+    /// 목차 전체를 바꾼다.
+    case outline(from: [OutlineState], to: [OutlineState])
     /// 여러 편집을 한 번의 실행 취소로 묶는다. (여러 페이지에 걸친 형광펜 등)
     case batch([PageEdit])
 
@@ -62,6 +64,7 @@ enum PageEdit {
         case let .removeAnnotation(a, entry): return .addAnnotation(annotation: a, entry: entry)
         case let .modifyAnnotation(a, entry, from, to): return .modifyAnnotation(annotation: a, entry: entry, from: to, to: from)
         case let .relocateAnnotation(a, from, to): return .relocateAnnotation(annotation: a, from: to, to: from)
+        case let .outline(from, to): return .outline(from: to, to: from)
         case let .batch(edits): return .batch(edits.reversed().map(\.inverse))
         }
     }
@@ -160,6 +163,22 @@ final class PDFEditorModel {
         }
         if !edits.isEmpty { perform(.batch(edits)) }
     }
+    // MARK: - 목차 상태
+
+    /// 왼쪽 패널에 목차를 보여 주는가. 아니면 썸네일을 보여 준다.
+    var showsOutline = false
+    /// 펼친 목차 항목
+    private var expandedOutline: Set<ObjectIdentifier> = []
+    /// 목차 객체는 관찰되지 않으므로 바뀔 때마다 증가시켜 화면을 갱신한다.
+    private var outlineRevision = 0
+    /// 문서를 연 뒤 목차를 편집했는가.
+    @ObservationIgnored private var outlineEdited = false
+    /// PDFKit이 목차 변경을 저장하도록 준비를 마쳤는가.
+    @ObservationIgnored private var savesOutlineChanges = false
+    /// 목차가 가리키는 위치와 그 페이지. PDFKit은 페이지를 지우거나 교체하면 연결을 잃으므로 따로 기억한다.
+    @ObservationIgnored private let outlineTargets = NSMapTable<PDFDestination, PageEntry>(
+        keyOptions: [.strongMemory, .objectPointerPersonality], valueOptions: .strongMemory)
+
     /// 썸네일 목록에서 고른 페이지들. 여러 장이면 삭제·회전·이동이 이 페이지들에 적용된다.
     private(set) var selectedIDs: Set<PageEntry.ID> = []
 
@@ -406,7 +425,7 @@ final class PDFEditorModel {
     private func isPermitted(_ edit: PageEdit) -> Bool {
         guard let document else { return false }
         switch edit {
-        case .insert, .remove, .rotate, .replacePage, .move, .reorder:
+        case .insert, .remove, .rotate, .replacePage, .move, .reorder, .outline:
             return document.allowsDocumentAssembly
         case .crop, .resize:
             return document.allowsDocumentChanges
@@ -533,6 +552,16 @@ final class PDFEditorModel {
         undoStack = []
         redoStack = []
         savedTopID = nil
+        outlineTargets.removeAllObjects()
+        for item in doc.outlineRoot?.descendants ?? [] {
+            guard let destination = item.destination, let page = destination.page else { continue }
+            let index = doc.index(for: page)
+            if entries.indices.contains(index) { outlineTargets.setObject(entries[index], forKey: destination) }
+        }
+        savesOutlineChanges = false
+        outlineEdited = false
+        expandedOutline = Set((doc.outlineRoot?.descendants ?? []).filter(\.isOpen).map(ObjectIdentifier.init))
+        outlineRevision += 1
         setTool(.select)
         pdfView.deselectAnnotation()
         pdfView.allowsAnnotationEditing = doc.allowsCommenting
@@ -1145,6 +1174,13 @@ final class PDFEditorModel {
                 pdfView.select(annotation, on: to.entry.page)
             }
             reveal = to.entry
+
+        case let .outline(_, to):
+            let root = document.outlineRoot ?? PDFOutline()
+            if document.outlineRoot == nil { document.outlineRoot = root }
+            OutlineState.restore(to, in: root)
+            outlineEdited = true
+            outlineRevision += 1
 
         case let .batch(edits):
             for edit in edits {
@@ -2243,12 +2279,40 @@ final class PDFEditorModel {
         return true
     }
 
-    /// 화면에서만 숨긴 그림까지 넣어 보호 상태를 지킨 데이터를 만든다.
+    /// 보호 상태를 지킨 데이터를 만든다.
     private func protectedOutput(of document: PDFDocument, target: PDFProtection?) throws -> PDFProtection.Output {
-        defer { pdfView.prepareScreenStrokes() }
-        return try AnnotationFactory.withScreenDrawingVisible(in: document) {
-            Result { try PDFProtection.data(from: document, target: target) }
-        }.get()
+        try withSavableContents(of: document) { try PDFProtection.data(from: document, target: target) }
+    }
+
+    /// 화면에서만 숨긴 그림과 편집한 목차가 저장되도록 준비한 상태에서 실행한다.
+    private func withSavableContents<Value>(of document: PDFDocument, _ body: () throws -> Value) throws -> Value {
+        let changed = connectOutline(in: document)
+        defer {
+            for (item, destination) in changed { item.destination = destination }
+            pdfView.prepareScreenStrokes()
+        }
+        return try AnnotationFactory.withScreenDrawingVisible(in: document) { Result { try body() } }.get()
+    }
+
+    /// 목차가 지금 있는 페이지를 가리키게 하고, 바꾼 항목의 원래 대상을 돌려준다.
+    /// 그대로 두면 지우거나 교체한 페이지를 가리키던 항목이 저장한 파일에서 첫 페이지로 연결된다.
+    private func connectOutline(in document: PDFDocument) -> [(PDFOutline, PDFDestination)] {
+        var changed: [(PDFOutline, PDFDestination)] = []
+        for item in document.outlineRoot?.descendants ?? [] {
+            guard let destination = item.destination else { continue }
+            let page = outlineTarget(of: item)?.page
+            guard page == nil || page !== destination.page else { continue }
+            changed.append((item, destination))
+            item.destination = page.map(Self.destination(toTopOf:))
+        }
+        // PDFKit은 페이지 구성이 바뀐 적이 없으면 목차 변경을 버리고 원래 목차를 저장한다.
+        if !savesOutlineChanges, outlineEdited || !changed.isEmpty {
+            let end = document.pageCount
+            document.insert(PDFPage(), at: end)
+            document.removePage(at: end)
+            savesOutlineChanges = true
+        }
+        return changed
     }
 
     /// 저장할 데이터와 용량을 줄이기 전 크기를 만든다. 만들 수 없거나 사용자가 취소하면 nil.
@@ -2279,14 +2343,131 @@ final class PDFEditorModel {
             return data.count < original.data.count ? PDFProtection.Output(data: data, isRewritten: false) : original
         }
         guard target.canEncrypt else { return original }
-        let plain = try AnnotationFactory.withScreenDrawingVisible(in: document) {
-            Result { try PDFProtection.unprotectedData(from: document) }
-        }.get()
-        pdfView.prepareScreenStrokes()
+        let plain = try withSavableContents(of: document) { try PDFProtection.unprotectedData(from: document) }
         let reduced = compressWithProgress(plain, strength: strength)
         guard reduced.count < plain.count, let source = PDFDocument(data: reduced) else { return original }
         let data = try target.encrypted(source)
         return data.count < original.data.count ? PDFProtection.Output(data: data, isRewritten: true) : original
+    }
+
+    // MARK: - 목차
+
+    /// 목차 패널의 한 줄
+    struct OutlineRow: Identifiable {
+        let item: PDFOutline
+        let depth: Int
+        let label: String
+        /// 가리키는 페이지 번호. 대상이 없으면 nil이다.
+        let pageNumber: Int?
+        /// 웹 주소처럼 페이지가 아닌 동작을 하는 항목인가.
+        let hasOtherAction: Bool
+        let hasChildren: Bool
+        let isExpanded: Bool
+        var id: ObjectIdentifier { ObjectIdentifier(item) }
+    }
+
+    /// 접힌 항목의 아래를 뺀, 화면에 보일 목차
+    var outlineRows: [OutlineRow] {
+        _ = outlineRevision
+        guard let root = document?.outlineRoot else { return [] }
+        let numbers = Dictionary(uniqueKeysWithValues: entries.enumerated().map { ($1.id, $0 + 1) })
+        func rows(in parent: PDFOutline, depth: Int) -> [OutlineRow] {
+            parent.children.flatMap { item -> [OutlineRow] in
+                let isExpanded = expandedOutline.contains(ObjectIdentifier(item))
+                let row = OutlineRow(item: item, depth: depth, label: item.label ?? "",
+                                     pageNumber: outlineTarget(of: item).flatMap { numbers[$0.id] },
+                                     hasOtherAction: item.destination == nil && item.action != nil,
+                                     hasChildren: item.numberOfChildren > 0, isExpanded: isExpanded)
+                return [row] + (isExpanded ? rows(in: item, depth: depth + 1) : [])
+            }
+        }
+        return rows(in: root, depth: 0)
+    }
+
+    /// 항목이 가리키는 페이지. 기울기 맞추기 등으로 페이지를 교체했으면 교체한 페이지를 찾는다.
+    private func outlineTarget(of item: PDFOutline) -> PageEntry? {
+        guard let destination = item.destination, let entry = outlineTargets.object(forKey: destination),
+              entries.contains(where: { $0 === entry }) else { return nil }
+        return entry
+    }
+
+    private static func destination(toTopOf page: PDFPage) -> PDFDestination {
+        PDFDestination(page: page, at: CGPoint(x: kPDFDestinationUnspecifiedValue, y: kPDFDestinationUnspecifiedValue))
+    }
+
+    private func outlineDestination(to entry: PageEntry) -> PDFDestination {
+        let destination = Self.destination(toTopOf: entry.page)
+        outlineTargets.setObject(entry, forKey: destination)
+        return destination
+    }
+
+    func toggleOutline(_ item: PDFOutline) {
+        expandedOutline.formSymmetricDifference([ObjectIdentifier(item)])
+    }
+
+    /// 항목이 가리키는 위치로 이동한다.
+    func openOutline(_ item: PDFOutline) {
+        guard let entry = outlineTarget(of: item) else {
+            if item.destination == nil, let action = item.action { pdfView.perform(action) }
+            return
+        }
+        selectedID = entry.id
+        selectedIDs = [entry.id]
+        navigate(to: entry)
+        // 원래 페이지 그대로일 때만 항목에 적힌 위치를 쓴다. 배율은 바꾸지 않는다.
+        if let destination = item.destination, destination.page === entry.page,
+           destination.point.y != kPDFDestinationUnspecifiedValue {
+            pdfView.go(to: PDFDestination(page: entry.page, at: destination.point))
+        }
+    }
+
+    /// 지금 보는 페이지를 목차에 넣는다. `sibling`이 있으면 바로 아래에, 없으면 맨 끝에 넣는다.
+    @discardableResult
+    func addOutline(_ label: String, after sibling: PDFOutline? = nil) -> PDFOutline? {
+        guard let selectedIndex else { return nil }
+        let item = PDFOutline()
+        item.label = label
+        item.destination = outlineDestination(to: entries[selectedIndex])
+        let added = editOutline { root in
+            if let sibling, let parent = sibling.parent { parent.insertChild(item, at: sibling.index + 1) }
+            else { root.insertChild(item, at: root.numberOfChildren) }
+        }
+        return added ? item : nil
+    }
+
+    func renameOutline(_ item: PDFOutline, to label: String) {
+        guard item.label != label else { return }
+        editOutline { _ in item.label = label }
+    }
+
+    func deleteOutline(_ item: PDFOutline) {
+        editOutline { _ in item.removeFromParent() }
+    }
+
+    func moveOutline(_ item: PDFOutline, _ move: OutlineMove) {
+        guard item.canMove(move) else { return }
+        editOutline { _ in item.move(move) }
+        // 하위로 넣은 항목이 접힌 항목 안에 숨지 않게 한다.
+        if move == .indent, let parent = item.parent { expandedOutline.insert(ObjectIdentifier(parent)) }
+    }
+
+    /// 항목이 지금 보는 페이지를 가리키게 한다.
+    func retargetOutline(_ item: PDFOutline) {
+        guard let selectedIndex else { return }
+        let destination = outlineDestination(to: entries[selectedIndex])
+        editOutline { _ in item.destination = destination }
+    }
+
+    /// 목차를 고치고 전후 상태를 한 번의 편집으로 기록한다.
+    @discardableResult
+    private func editOutline(_ change: (PDFOutline) -> Void) -> Bool {
+        guard let document, requirePageEditing() else { return false }
+        let root = document.outlineRoot ?? PDFOutline()
+        if document.outlineRoot == nil { document.outlineRoot = root }
+        let before = OutlineState.capture(root)
+        change(root)
+        perform(.outline(from: before, to: OutlineState.capture(root)))
+        return true
     }
 
     // MARK: - 암호

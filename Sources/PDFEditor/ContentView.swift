@@ -37,7 +37,7 @@ struct ContentView: View {
             } else {
                 // HSplitView: 가운데 구분선을 드래그해 좌우 크기를 조절할 수 있다.
                 HSplitView {
-                    ThumbnailSidebar(model: model)
+                    LeftSidebar(model: model)
                         .frame(minWidth: 120, idealWidth: 180, maxWidth: 420)
                         // HSplitView는 idealWidth를 따르지 않아 처음 너비를 직접 맞춘다.
                         .background(InitialSplitWidth(width: 180))
