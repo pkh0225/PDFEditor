@@ -33,10 +33,9 @@ enum PageDeskew {
             context.setFillColor(CGColor(gray: 1, alpha: 1))
             context.fill(CGRect(x: 0, y: 0, width: width, height: height))
             context.scaleBy(x: scale, y: scale)
-            applyPageDisplayTransform(page, in: context)
-            page.draw(with: .cropBox, to: context)
-            for annotation in page.annotations {
-                annotation.draw(with: .cropBox, in: context)
+            // draw(with:to:)가 자르기·회전 변환과 주석 그리기를 모두 처리한다.
+            AnnotationFactory.withScreenDrawingVisible(on: page) {
+                page.draw(with: .cropBox, to: context)
             }
             return context.makeImage()
         }
@@ -82,10 +81,10 @@ enum PageDeskew {
             context.translateBy(x: outputWidth / 2, y: outputHeight / 2)
             context.rotate(by: radians)
             context.translateBy(x: -width / 2, y: -height / 2)
-            applyPageDisplayTransform(page, in: context)
-            page.draw(with: .cropBox, to: context)
-            for annotation in page.annotations {
-                annotation.draw(with: .cropBox, in: context)
+            context.clip(to: CGRect(x: 0, y: 0, width: width, height: height))
+            // draw(with:to:)가 자르기·회전 변환과 주석 그리기를 모두 처리한다.
+            AnnotationFactory.withScreenDrawingVisible(on: page) {
+                page.draw(with: .cropBox, to: context)
             }
             context.restoreGState()
             context.endPDFPage()
@@ -197,24 +196,5 @@ enum PageDeskew {
         }
         if !drawn { return nil }
         return (pixels, width, height)
-    }
-
-    /// 분석 이미지와 결과 PDF에 같은 페이지 좌표 변환을 적용한다.
-    private static func applyPageDisplayTransform(_ page: PDFPage, in context: CGContext) {
-        let crop = page.bounds(for: .cropBox)
-        switch (page.rotation % 360 + 360) % 360 {
-        case 90:
-            context.translateBy(x: 0, y: crop.width)
-            context.rotate(by: -.pi / 2)
-        case 180:
-            context.translateBy(x: crop.width, y: crop.height)
-            context.rotate(by: .pi)
-        case 270:
-            context.translateBy(x: crop.height, y: 0)
-            context.rotate(by: .pi / 2)
-        default:
-            break
-        }
-        context.translateBy(x: -crop.minX, y: -crop.minY)
     }
 }

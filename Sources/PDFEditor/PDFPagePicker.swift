@@ -15,7 +15,7 @@ enum PDFPagePicker {
         confirmTitle: String = "추가",
         images: [NSImage]? = nil
     ) -> [Int]? {
-        let previews = images ?? (0..<document.pageCount).compactMap { document.page(at: $0) }.map { PageThumbnails.image(for: $0) }
+        let previews = images ?? (0..<document.pageCount).compactMap { document.page(at: $0) }.map { PageThumbnails.smallImage(for: $0) }
 
         let alert = NSAlert()
         alert.messageText = title

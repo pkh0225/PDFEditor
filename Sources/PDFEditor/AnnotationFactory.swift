@@ -385,7 +385,7 @@ enum AnnotationFactory {
     }
 
     static func isStamp(_ annotation: PDFAnnotation) -> Bool {
-        if annotation is ShapeAnnotation { return false }
+        if annotation is ShapeAnnotation || annotation is PageLabelAnnotation { return false }
         return annotation is ImageStampAnnotation || annotation.type?.contains("Stamp") == true
     }
 
@@ -409,6 +409,7 @@ enum AnnotationFactory {
     static func isEditable(_ annotation: PDFAnnotation) -> Bool {
         isFreeText(annotation) || isInk(annotation) || isMarkup(annotation)
             || isNote(annotation) || isStamp(annotation) || canFill(annotation)
+            || annotation is PageLabelAnnotation
     }
 
     /// 형광펜/밑줄은 글자 위치에 붙어 있으므로 드래그로 옮기지 않는다.
@@ -434,6 +435,10 @@ enum AnnotationFactory {
     // MARK: - 스냅샷
 
     static func snapshot(of annotation: PDFAnnotation) -> AnnotationSnapshot {
+        if let label = annotation as? PageLabelAnnotation {
+            return AnnotationSnapshot(
+                bounds: label.bounds, contents: label.contents, color: label.color, size: label.fontSize)
+        }
         if isFreeText(annotation) {
             return AnnotationSnapshot(
                 bounds: annotation.bounds,
@@ -487,6 +492,12 @@ enum AnnotationFactory {
     static func apply(_ snapshot: AnnotationSnapshot, to annotation: PDFAnnotation) {
         annotation.bounds = snapshot.bounds
 
+        if let label = annotation as? PageLabelAnnotation {
+            if let contents = snapshot.contents { label.contents = contents }
+            if let color = snapshot.color { label.color = color }
+            if let size = snapshot.size { label.apply(fontSize: size) }
+            return
+        }
         if isFreeText(annotation) {
             if let contents = snapshot.contents, contents != annotation.contents {
                 annotation.contents = contents
@@ -738,6 +749,12 @@ enum AnnotationFactory {
                 page.addAnnotation(shape)
             }
         }
+        for stamp in page.annotations where PageLabelAnnotation.isStored(stamp) {
+            if let label = PageLabelAnnotation.restored(from: stamp) {
+                page.removeAnnotation(stamp)
+                page.addAnnotation(label)
+            }
+        }
     }
 
     private static func restoreHighlightColors(on page: PDFPage) {
@@ -799,7 +816,7 @@ final class ShapeAnnotation: PDFAnnotation, TransformableAnnotation {
         }
     }
 
-    let kind: Kind
+    private(set) var kind: Kind
     /// 회전하지 않은 크기. `bounds`는 회전한 뒤 둘러싸는 사각형이다.
     var contentSize: CGSize
     /// 라디안. PDF 좌표(y가 위)에서 시계 반대 방향이 양수.
@@ -826,6 +843,19 @@ final class ShapeAnnotation: PDFAnnotation, TransformableAnnotation {
         localStart = .zero
         localEnd = .zero
         super.init(coder: coder)
+    }
+
+    /// 페이지를 복사하면 PDFKit이 주석도 복사하지만, 여기서 추가한 값은 직접 옮겨야 한다.
+    override func copy(with zone: NSZone? = nil) -> Any {
+        let copied = super.copy(with: zone)
+        if let shape = copied as? ShapeAnnotation {
+            shape.kind = kind
+            shape.contentSize = contentSize
+            shape.rotation = rotation
+            shape.localStart = localStart
+            shape.localEnd = localEnd
+        }
+        return copied
     }
 
     /// 저장한 뒤 다시 열어도 같은 위치와 크기로 그릴 수 있게 적어 둔다.
@@ -1060,6 +1090,8 @@ final class ShapeAnnotation: PDFAnnotation, TransformableAnnotation {
     override func draw(with box: PDFDisplayBox, in context: CGContext) {
         let width = max(border?.lineWidth ?? 1, 0.5)
         context.saveGState()
+        // 화면, 저장, 내보내기마다 다른 좌표계를 페이지 좌표로 맞춘다. (자르기·회전 반영)
+        page?.transform(context, for: box)
         context.translateBy(x: bounds.midX, y: bounds.midY)
         context.rotate(by: rotation)
         context.setLineWidth(width)
@@ -1161,6 +1193,17 @@ final class ImageStampAnnotation: PDFAnnotation, TransformableAnnotation {
         super.init(coder: coder)
     }
 
+    /// 페이지를 복사하면 PDFKit이 주석도 복사하지만, 여기서 추가한 값은 직접 옮겨야 한다.
+    override func copy(with zone: NSZone? = nil) -> Any {
+        let copied = super.copy(with: zone)
+        if let stamp = copied as? ImageStampAnnotation {
+            stamp.image = image
+            stamp.contentSize = contentSize
+            stamp.rotation = rotation
+        }
+        return copied
+    }
+
     var center: CGPoint {
         CGPoint(x: bounds.midX, y: bounds.midY)
     }
@@ -1208,6 +1251,8 @@ final class ImageStampAnnotation: PDFAnnotation, TransformableAnnotation {
         guard let image, let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return }
         let size = contentSize.width > 1 && contentSize.height > 1 ? contentSize : bounds.size
         context.saveGState()
+        // 화면, 저장, 내보내기마다 다른 좌표계를 페이지 좌표로 맞춘다. (자르기·회전 반영)
+        page?.transform(context, for: box)
         context.translateBy(x: bounds.midX, y: bounds.midY)
         context.rotate(by: rotation)
         context.draw(cgImage, in: CGRect(x: -size.width / 2, y: -size.height / 2, width: size.width, height: size.height))

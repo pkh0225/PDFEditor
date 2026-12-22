@@ -43,6 +43,9 @@ final class AnnotatingPDFView: PDFView {
         }
     }
 
+    /// 문서 권한이 주석 편집을 막으면 false. 기존 주석을 고르거나 옮기지 못하게 한다. (모델이 설정)
+    var allowsAnnotationEditing = true
+
     private(set) var selectedAnnotation: PDFAnnotation?
     private(set) var selectedPage: PDFPage?
 
@@ -103,6 +106,7 @@ final class AnnotatingPDFView: PDFView {
     // MARK: - 선택
 
     func select(_ annotation: PDFAnnotation, on page: PDFPage) {
+        guard allowsAnnotationEditing else { return }
         selectedAnnotation = annotation
         selectedPage = page
         refreshSelectionDisplay()
@@ -476,8 +480,6 @@ final class AnnotatingPDFView: PDFView {
 
     private let overlay = SelectionOverlayView()
     private let strokeOverlay = StrokeRedrawView()
-    private var scrollObservation: Task<Void, Never>?
-    private var scaleObservation: Task<Void, Never>?
     private var strokeScrollObservation: Task<Void, Never>?
     private var strokeScaleObservation: Task<Void, Never>?
 
@@ -545,28 +547,9 @@ final class AnnotatingPDFView: PDFView {
             overlay.autoresizingMask = [.width, .height]
             addSubview(overlay, positioned: .above, relativeTo: strokeOverlay)
         }
-        if scrollObservation == nil, let clip = documentView?.enclosingScrollView?.contentView {
-            scrollObservation = Task { [weak self] in
-                for await _ in NotificationCenter.default.notifications(named: NSView.boundsDidChangeNotification, object: clip) {
-                    self?.updateOverlay()
-                }
-            }
-        }
-        if scaleObservation == nil {
-            scaleObservation = Task { [weak self] in
-                guard let self else { return }
-                for await _ in NotificationCenter.default.notifications(named: .PDFViewScaleChanged, object: self) {
-                    self.updateOverlay()
-                }
-            }
-        }
     }
 
     private func stopOverlay() {
-        scrollObservation?.cancel()
-        scrollObservation = nil
-        scaleObservation?.cancel()
-        scaleObservation = nil
         overlay.rect = nil
     }
 
@@ -587,11 +570,12 @@ final class AnnotatingPDFView: PDFView {
         }
         if strokeScaleObservation == nil {
             strokeScaleObservation = Task { [weak self] in
-                if let self {
-                    for await _ in NotificationCenter.default.notifications(named: .PDFViewScaleChanged, object: self) {
-                        self.refreshStrokeOverlay()
-                        self.updateOverlay()
-                    }
+                // object에 self를 넘기면 기다리는 동안 뷰가 해제되지 않으므로 받은 뒤에 걸러 낸다.
+                for await note in NotificationCenter.default.notifications(named: .PDFViewScaleChanged) {
+                    guard let self else { return }
+                    guard note.object as? PDFView === self else { continue }
+                    self.refreshStrokeOverlay()
+                    self.updateOverlay()
                 }
             }
         }
@@ -618,6 +602,8 @@ final class AnnotatingPDFView: PDFView {
     }
 
     deinit {
+        strokeScrollObservation?.cancel()
+        strokeScaleObservation?.cancel()
         if let escapeMonitor {
             NSEvent.removeMonitor(escapeMonitor)
         }
@@ -667,7 +653,8 @@ final class AnnotatingPDFView: PDFView {
     }
 
     private func editableAnnotation(on page: PDFPage, at point: CGPoint) -> PDFAnnotation? {
-        page.annotations.reversed().first {
+        guard allowsAnnotationEditing else { return nil }
+        return page.annotations.reversed().first {
             AnnotationFactory.isEditable($0) && $0.bounds.insetBy(dx: -4, dy: -4).contains(point)
         }
     }

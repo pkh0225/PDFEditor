@@ -11,12 +11,12 @@ final class PageEntry: Identifiable {
     var page: PDFPage
     /// 회전 등으로 썸네일을 다시 그려야 할 때 증가한다.
     var revision = 0
-    /// 왼쪽 목록에 그려 둔 썸네일. 이미지 저장 선택 창에서 그대로 쓴다.
-    @ObservationIgnored var thumbnail: NSImage?
-    @ObservationIgnored var thumbnailRevision = -1
+    /// 처음 열었을 때 보이던 가로/세로 비율. 회전해도 썸네일 행이 줄어들지 않게 하는 기준이다.
+    let initialAspectRatio: CGFloat
 
     init(page: PDFPage) {
         self.page = page
+        initialAspectRatio = page.displayedAspectRatio
     }
 }
 
@@ -91,6 +91,8 @@ final class PDFEditorModel {
     private var recoveryID = UUID()
     var onOpenRequested: ((URL) -> Void)?
     var onNewRequested: (() -> Void)?
+    /// 지정한 파일이 다른 탭이나 창에 열려 있는지 확인한다.
+    var isOpenInAnotherTab: ((URL) -> Bool)?
 
     func requestNewDocument() { onNewRequested?() }
 
@@ -127,6 +129,7 @@ final class PDFEditorModel {
     }
 
     func editListedAnnotation(_ annotation: PDFAnnotation, on entry: PageEntry) {
+        guard requireAnnotationEditing() else { return }
         focusAnnotation(annotation, on: entry)
         pdfView.onEditAnnotation?(annotation, entry.page)
     }
@@ -145,13 +148,14 @@ final class PDFEditorModel {
             let label = mode == .number ? String(start + offset) : text
             guard !label.isEmpty else { return nil }
             let page = entry.page
-            let box = page.bounds(for: .cropBox)
-            let measured = AnnotationFactory.textBounds(for: label, topLeft: .zero, fontSize: size)
-            let x = box.midX - measured.width / 2
-            let top = mode == .watermark ? box.midY + measured.height / 2 : box.minY + 24 + measured.height
-            let annotation = AnnotationFactory.makeText(label, topLeft: CGPoint(x: x, y: top), in: page,
-                                                        color: .black, fontSize: size)
-            annotation.setValue(NSNumber(value: opacity), forAnnotationKey: PDFAnnotationKey(rawValue: "CA"))
+            // 회전한 페이지에서도 화면에 보이는 방향을 기준으로 놓는다.
+            let displayed = page.displayedSize
+            guard displayed.width > 0, displayed.height > 0 else { return nil }
+            let height = AnnotationFactory.textBounds(for: label, topLeft: .zero, fontSize: size).height
+            let y = mode == .watermark ? 0.5 : min((24 + height / 2) / displayed.height, 0.5)
+            let annotation = PageLabelAnnotation(
+                text: label, center: page.pagePoint(displayedUnit: CGPoint(x: 0.5, y: y)), color: .black,
+                fontSize: size, opacity: opacity, angle: (page.rotation % 360 + 360) % 360)
             return .addAnnotation(annotation: annotation, entry: entry)
         }
         if !edits.isEmpty { perform(.batch(edits)) }
@@ -218,6 +222,22 @@ final class PDFEditorModel {
     @ObservationIgnored private var recoveryTask: Task<Void, Never>?
     private var recoveredDirty = false
 
+    /// 양식 칸 하나의 입력 상태.
+    private struct FormValue: Equatable {
+        let text: String?
+        let state: Int
+
+        init(_ widget: PDFAnnotation) {
+            text = widget.widgetStringValue
+            state = widget.buttonWidgetState.rawValue
+        }
+    }
+    /// 마지막으로 열거나 저장했을 때의 양식 값. 양식 입력은 PDFKit이 직접 처리해 실행 취소 기록에 남지 않는다.
+    @ObservationIgnored private var formBaseline: [(widget: PDFAnnotation, value: FormValue)] = []
+    /// 양식 값이 마지막 저장 상태와 다른가.
+    private var formEdited = false
+    @ObservationIgnored private var formTasks: [Task<Void, Never>] = []
+
     @ObservationIgnored private var ignorePageChangesUntil: ContinuousClock.Instant = .now
     @ObservationIgnored private var pageChangeTask: Task<Void, Never>?
     @ObservationIgnored private var scaleChangeTask: Task<Void, Never>?
@@ -225,7 +245,7 @@ final class PDFEditorModel {
     /// 맞춤 배율을 우리가 적용하는 중인지. 이 동안의 배율 알림은 맞춤 모드를 끄지 않는다.
     @ObservationIgnored private var applyingFit = false
 
-    var isEdited: Bool { document != nil && (recoveredDirty || undoStack.last?.id != savedTopID) }
+    var isEdited: Bool { document != nil && (recoveredDirty || formEdited || undoStack.last?.id != savedTopID) }
     var canUndo: Bool { !undoStack.isEmpty }
     var canRedo: Bool { !redoStack.isEmpty }
 
@@ -244,10 +264,16 @@ final class PDFEditorModel {
     var title: String {
         guard document != nil else { return "PDF 편집기" }
         let name = fileURL?.lastPathComponent ?? "제목 없음.pdf"
-        return name + (isEdited ? " — 편집됨" : "")
+        return name + (isEditingRestricted ? " — 편집 제한됨" : "") + (isEdited ? " — 편집됨" : "")
     }
 
     // MARK: - 초기화
+
+    deinit {
+        // 알림을 기다리는 작업이 pdfView와 문서를 붙잡고 있으므로 탭을 닫을 때 끝낸다.
+        for task in [pageChangeTask, scaleChangeTask, frameChangeTask, pageFitTask, findTask, recoveryTask] { task?.cancel() }
+        for task in formTasks { task.cancel() }
+    }
 
     init() {
         pdfView.autoScales = false
@@ -260,6 +286,7 @@ final class PDFEditorModel {
         pdfView.maxScaleFactor = 8
         pdfView.postsFrameChangedNotifications = true
         configureAnnotationCallbacks()
+        observeFormEditing()
         pdfView.onBoundsLayout = { [weak self] in
             guard let self, self.isFitToWindow, !self.applyingFit else { return }
             self.prepareInitialDisplay()
@@ -286,6 +313,107 @@ final class PDFEditorModel {
                 self.applyFitScale()
             }
         }
+    }
+
+    // MARK: - 양식 입력
+
+    /// PDFKit이 처리하는 양식 입력을 감지한다. 문서 창보다 오래 남지 않도록 pdfView를 붙잡지 않는다.
+    private func observeFormEditing() {
+        formTasks.append(Task { [weak self] in
+            for await note in NotificationCenter.default.notifications(named: NSText.didChangeNotification) {
+                guard let self else { return }
+                if let editor = note.object as? NSView, editor.isDescendant(of: self.pdfView) { self.refreshFormEdited() }
+            }
+        })
+        formTasks.append(Task { [weak self] in
+            for await note in NotificationCenter.default.notifications(named: .PDFViewAnnotationHit) {
+                guard let self else { return }
+                guard note.object as? PDFView === self.pdfView else { continue }
+                // 체크박스 값은 클릭 알림이 온 뒤에 바뀔 수 있다.
+                try? await Task.sleep(for: .milliseconds(100))
+                self.refreshFormEdited()
+            }
+        })
+        formTasks.append(Task { [weak self] in
+            // 목록에서 고르는 칸은 메뉴가 닫힌 뒤에 값이 정해진다.
+            for await _ in NotificationCenter.default.notifications(named: NSMenu.didEndTrackingNotification) {
+                guard let self else { return }
+                guard !self.formBaseline.isEmpty else { continue }
+                try? await Task.sleep(for: .milliseconds(100))
+                self.refreshFormEdited()
+            }
+        })
+    }
+
+    private func captureFormBaseline() {
+        formBaseline = []
+        entries.forEach(trackFormFields)
+        formEdited = false
+    }
+
+    /// 새로 들어온 페이지의 양식 칸을 비교 대상에 더한다.
+    private func trackFormFields(on entry: PageEntry) {
+        for widget in entry.page.annotations where widget.type?.contains("Widget") == true {
+            if !formBaseline.contains(where: { $0.widget === widget }) {
+                formBaseline.append((widget, FormValue(widget)))
+            }
+        }
+    }
+
+    /// 양식 값을 마지막 저장 상태와 비교해 편집 여부에 반영한다.
+    func refreshFormEdited() {
+        guard !formBaseline.isEmpty else { return }
+        let edited = formBaseline.contains { FormValue($0.widget) != $0.value }
+        if edited != formEdited { formEdited = edited }
+        if edited { scheduleRecovery() }
+    }
+
+    /// 입력 중인 양식 칸을 마무리해 값을 문서에 반영한다. 저장하거나 닫기 전에 부른다.
+    private func commitFormEditing() {
+        if let window = pdfView.window, let responder = window.firstResponder as? NSView,
+           responder is NSText || responder is NSControl, responder.isDescendant(of: pdfView) {
+            window.makeFirstResponder(pdfView)
+        }
+        refreshFormEdited()
+    }
+
+    // MARK: - 문서 권한
+
+    /// 소유자 암호로 일부 편집이 막힌 문서인가.
+    var isEditingRestricted: Bool {
+        guard let document else { return false }
+        return !document.allowsDocumentAssembly || !document.allowsCommenting
+    }
+
+    /// PDFKit은 권한이 없는 편집을 오류 없이 무시하므로, 기록을 남기기 전에 확인한다.
+    private func isPermitted(_ edit: PageEdit) -> Bool {
+        guard let document else { return false }
+        switch edit {
+        case .insert, .remove, .rotate, .replacePage, .move, .reorder:
+            return document.allowsDocumentAssembly
+        case .crop, .resize:
+            return document.allowsDocumentChanges
+        case .addAnnotation, .removeAnnotation, .modifyAnnotation, .relocateAnnotation:
+            return document.allowsCommenting
+        case let .batch(edits):
+            return edits.allSatisfy(isPermitted)
+        }
+    }
+
+    private func requirePageEditing() -> Bool {
+        guard document?.allowsDocumentAssembly == false else { return true }
+        showRestricted()
+        return false
+    }
+
+    private func requireAnnotationEditing() -> Bool {
+        guard document?.allowsCommenting == false else { return true }
+        showRestricted()
+        return false
+    }
+
+    private func showRestricted() {
+        showError("이 PDF는 작성자가 편집을 제한해 이 작업을 할 수 없습니다.")
     }
 
     /// 핀치·휠로 배율을 직접 바꾸면 맞춤 모드를 끈다.
@@ -391,6 +519,8 @@ final class PDFEditorModel {
         savedTopID = nil
         setTool(.select)
         pdfView.deselectAnnotation()
+        pdfView.allowsAnnotationEditing = doc.allowsCommenting
+        captureFormBaseline()
         AnnotationFactory.prepareScreenDrawing(in: doc)
         pdfView.document = doc
         pdfView.prepareScreenStrokes()
@@ -503,8 +633,7 @@ final class PDFEditorModel {
             var edits: [PageEdit] = []
             for entry in resizeTargets where entries.contains(where: { $0 === entry }) {
                 let page = entry.page
-                let unrotated = page.rotation % 180 == 0 ? size : CGSize(width: size.height, height: size.width)
-                guard let fitted = ImagePageFactory.fittingContent(of: page, to: unrotated) else {
+                guard let fitted = ImagePageFactory.fittingContent(of: page, to: size) else {
                     pdfView.prepareScreenStrokes()
                     showError("페이지 내용을 용지에 맞출 수 없습니다.")
                     return
@@ -636,7 +765,7 @@ final class PDFEditorModel {
     func delete(_ targets: [PageEntry]) {
         let ids = Set(targets.map(\.id))
         let indexed = entries.enumerated().filter { ids.contains($0.element.id) }
-        guard !indexed.isEmpty else { return }
+        guard !indexed.isEmpty, requirePageEditing() else { return }
         guard indexed.count < entries.count else {
             showError("마지막 한 페이지는 삭제할 수 없습니다.")
             return
@@ -686,7 +815,7 @@ final class PDFEditorModel {
     /// 파일 탐색기를 열어 이미지/PDF를 고르고, 기준 페이지의 위/아래에 페이지로 추가한다.
     /// 이미지는 한 장당 한 페이지, PDF는 모든 페이지가 순서대로 들어간다.
     func addFiles(relativeTo entry: PageEntry, below: Bool) {
-        guard let index = entries.firstIndex(where: { $0 === entry }) else { return }
+        guard let index = entries.firstIndex(where: { $0 === entry }), requirePageEditing() else { return }
 
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [.image, .pdf]
@@ -754,7 +883,7 @@ final class PDFEditorModel {
     func duplicate(_ targets: [PageEntry]) {
         let ids = Set(targets.map(\.id))
         let picked = entries.filter { ids.contains($0.id) }
-        guard let last = entries.lastIndex(where: { ids.contains($0.id) }) else { return }
+        guard let last = entries.lastIndex(where: { ids.contains($0.id) }), requirePageEditing() else { return }
         let copies = picked.compactMap { entry in
             (entry.page.copy() as? PDFPage).map { PageEntry(page: $0) }
         }
@@ -772,6 +901,10 @@ final class PDFEditorModel {
 
     /// 편집을 적용하고 실행 취소 기록에 추가한다.
     private func perform(_ edit: PageEdit) {
+        guard isPermitted(edit) else {
+            showRestricted()
+            return
+        }
         apply(edit)
         undoStack.append(EditRecord(edit: edit))
         redoStack.removeAll()
@@ -890,6 +1023,7 @@ final class PDFEditorModel {
             for (offset, entry) in newEntries.enumerated() {
                 document.insert(entry.page, at: at + offset)
                 entries.insert(entry, at: at + offset)
+                trackFormFields(on: entry)
             }
             focus = newEntries.first
 
@@ -925,7 +1059,6 @@ final class PDFEditorModel {
                 document.insert(to, at: index)
                 entry.page = to
                 entry.revision += 1
-                entry.thumbnail = nil
                 focus = entry
             }
 
@@ -1106,7 +1239,7 @@ final class PDFEditorModel {
     func straightenSelectedPages() {
         guard let sourceDocument = document, !isStraightening else { return }
         let targets = selectedEntries
-        if targets.isEmpty { return }
+        if targets.isEmpty || !requirePageEditing() { return }
         straighteningLabel = progressLabel(done: 1, total: targets.count)
         isStraightening = true
         Task { @MainActor in
@@ -1208,6 +1341,7 @@ final class PDFEditorModel {
     // MARK: - 텍스트 / 손글씨 주석
 
     func setTool(_ newTool: EditTool) {
+        if newTool != .select, !requireAnnotationEditing() { return }
         tool = newTool
         pdfView.tool = newTool
         if newTool != .select {
@@ -1306,7 +1440,7 @@ final class PDFEditorModel {
         }
         pdfView.onEditAnnotation = { [weak self] annotation, page in
             guard let self else { return }
-            if AnnotationFactory.isFreeText(annotation) {
+            if AnnotationFactory.isFreeText(annotation) || annotation is PageLabelAnnotation {
                 self.editText(of: annotation, on: page)
             } else if AnnotationFactory.isNote(annotation) {
                 self.editNote(of: annotation, on: page)
@@ -1366,8 +1500,8 @@ final class PDFEditorModel {
         to.contents = result.text
         to.color = result.color
         to.size = result.size
-        // 왼쪽 위 모서리를 유지한 채 크기만 새 내용에 맞춘다.
-        to.bounds = AnnotationFactory.textBounds(
+        // 워터마크·번호는 가운데, 일반 텍스트는 왼쪽 위 모서리를 유지한 채 크기만 새 내용에 맞춘다.
+        to.bounds = (annotation as? PageLabelAnnotation)?.bounds(for: result.text, fontSize: result.size) ?? AnnotationFactory.textBounds(
             for: result.text,
             topLeft: CGPoint(x: from.bounds.minX, y: from.bounds.maxY),
             fontSize: result.size)
@@ -1471,6 +1605,7 @@ final class PDFEditorModel {
     /// 저장된 서명을 클릭한 위치에 넣도록 도구를 켠다. 서명이 없으면 먼저 그린다.
     /// `fromImage`이면 그리기 창 대신 이미지 파일을 바로 고른다.
     func armSignature(redraw: Bool, fromImage: Bool = false) {
+        guard requireAnnotationEditing() else { return }
         if fromImage {
             guard let image = SignaturePad.pickImage() else { return }
             SignatureStore.save(image)
@@ -1492,6 +1627,7 @@ final class PDFEditorModel {
             setTool(.select)
             return
         }
+        guard requireAnnotationEditing() else { return }
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [.image]
         panel.allowsMultipleSelection = false
@@ -1640,6 +1776,7 @@ final class PDFEditorModel {
     /// 현재 문서(회전, 추가한 텍스트/손글씨 주석 포함)를 인쇄한다.
     func printDocument() {
         guard let document else { return }
+        commitFormEditing()
         let info = (NSPrintInfo.shared.copy() as? NSPrintInfo) ?? NSPrintInfo()
         AnnotationFactory.withScreenDrawingVisible(in: document) {
             if let operation = document.printOperation(
@@ -1862,7 +1999,7 @@ final class PDFEditorModel {
         panel.message = indices.count == 1
             ? "선택한 페이지를 새 PDF로 저장합니다."
             : "선택한 \(indices.count)페이지를 새 PDF로 저장합니다."
-        guard panel.runModal() == .OK, let url = panel.url else { return }
+        guard panel.runModal() == .OK, let url = panel.url, confirmNotOpenElsewhere(url) else { return }
 
         let output = PDFDocument()
         AnnotationFactory.withScreenDrawingVisible(in: document) {
@@ -1884,6 +2021,7 @@ final class PDFEditorModel {
 
     /// ⌘S: 편집된 상태라면 새 이름으로 저장하도록 유도하는 팝업을 띄운다.
     func save() {
+        commitFormEditing()
         guard canSave else { return }
         // 아직 파일이 없는 새 문서는 바로 저장 위치를 고르게 한다.
         guard let fileURL else {
@@ -1913,6 +2051,7 @@ final class PDFEditorModel {
     @discardableResult
     func saveAs(compression: CompressionStrength? = nil, asksCompression: Bool = true) -> Bool {
         guard document != nil else { return false }
+        commitFormEditing()
 
         let panel = NSSavePanel()
         panel.allowedContentTypes = [.pdf]
@@ -1937,6 +2076,7 @@ final class PDFEditorModel {
     /// 강도를 골라 용량을 줄인 사본을 새 파일로 저장한다. 지금 열린 문서와 원본 파일은 바뀌지 않는다.
     func saveCompressed() {
         guard let document else { return }
+        commitFormEditing()
         guard let strength = askCompressionStrength() else { return }
 
         let panel = NSSavePanel()
@@ -1947,17 +2087,15 @@ final class PDFEditorModel {
             ?? FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
         panel.nameFieldStringValue = baseName + "_축소.pdf"
         panel.message = "용량을 줄인 PDF를 저장할 이름을 입력하세요"
-        guard panel.runModal() == .OK, let url = panel.url else { return }
+        guard panel.runModal() == .OK, let url = panel.url, confirmNotOpenElsewhere(url) else { return }
 
         // 줄이기 전 크기는 지금 저장할 때와 같은 방식으로 잰다.
         let original = AnnotationFactory.withScreenDrawingVisible(in: document) {
             document.dataRepresentation()
         }
-        let compressed = AnnotationFactory.withScreenDrawingVisible(in: document) {
-            PDFCompressor.compressedData(of: document, strength: strength)
-        }
         pdfView.prepareScreenStrokes()
-        if let originalData = original, let compressedData = compressed {
+        if let originalData = original {
+            let compressedData = compressWithProgress(originalData, strength: strength)
             // 이미 충분히 압축된 파일은 다시 압축하면 오히려 커질 수 있다. 그럴 때는 줄이지 않은 데이터를 쓴다.
             let reduced = compressedData.count < originalData.count
             do {
@@ -1979,7 +2117,7 @@ final class PDFEditorModel {
             }
             else {
                 alert.messageText = "이 문서는 용량이 줄지 않았습니다"
-                alert.informativeText = "이미 충분히 압축되어 있어 줄이지 않은 채로 저장했습니다. (\(before))\n“\(url.lastPathComponent)”"
+                alert.informativeText = "줄일 수 있는 이미지가 없거나 이미 충분히 압축되어 있어, 줄이지 않은 채로 저장했습니다. (\(before))\n“\(url.lastPathComponent)”"
             }
             alert.addButton(withTitle: "Finder에서 보기")
             let close = alert.addButton(withTitle: "닫기")
@@ -2032,8 +2170,23 @@ final class PDFEditorModel {
         ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file)
     }
 
+    /// 진행률 창을 보여 주며 용량을 줄인다. 압축하는 동안에는 편집할 수 없다.
+    private func compressWithProgress(_ data: Data, strength: CompressionStrength) -> Data {
+        ProgressPanel.run("용량을 줄이는 중…", over: pdfView.window) { report in
+            PDFCompressor.compressedData(from: data, strength: strength, progress: report)
+        }
+    }
+
+    /// 다른 탭에서 편집 중인 파일을 덮어쓰지 않도록 막는다. 저장해도 되면 true.
+    private func confirmNotOpenElsewhere(_ url: URL) -> Bool {
+        guard isOpenInAnotherTab?(url) == true else { return true }
+        showError("“\(url.lastPathComponent)” 파일이 다른 탭에 열려 있어 저장하지 않았습니다.\n다른 이름으로 저장하거나 그 탭을 닫은 뒤 다시 시도하세요.")
+        return false
+    }
+
     /// 현재 PDF 데이터를 지정한 경로에 저장한다.
     private func write(to url: URL, compression: CompressionStrength? = nil) -> Bool {
+        guard confirmNotOpenElsewhere(url) else { return false }
         guard let document else {
             showError("PDF 데이터를 만들 수 없습니다.")
             return false
@@ -2045,18 +2198,7 @@ final class PDFEditorModel {
         if let originalData = original {
             var data = originalData
             if let compression {
-                let compressed = AnnotationFactory.withScreenDrawingVisible(in: document) {
-                    PDFCompressor.compressedData(of: document, strength: compression)
-                }
-                pdfView.prepareScreenStrokes()
-                if let compressedData = compressed {
-                    // 이미 충분히 압축된 파일은 다시 압축하면 오히려 커질 수 있다.
-                    if compressedData.count < originalData.count { data = compressedData }
-                }
-                else {
-                    showError("용량을 줄인 PDF를 만들 수 없습니다.")
-                    return false
-                }
+                data = compressWithProgress(originalData, strength: compression)
             }
             do {
                 try data.write(to: url, options: .atomic)
@@ -2068,6 +2210,7 @@ final class PDFEditorModel {
             fileURL = url
             savedTopID = undoStack.last?.id
             recoveredDirty = false
+            captureFormBaseline()
             recoveryTask?.cancel()
             recoveryTask = nil
             RecoveryStore.clear(recoveryID)
@@ -2092,7 +2235,7 @@ final class PDFEditorModel {
             alert.informativeText = "\(beforeText) → \(Self.fileSizeText(after)) (\(percent)% 감소)\n“\(url.lastPathComponent)”"
         } else {
             alert.messageText = "이 문서는 용량이 줄지 않았습니다"
-            alert.informativeText = "이미 충분히 압축되어 있어 줄이지 않은 채로 저장했습니다. (\(beforeText))\n“\(url.lastPathComponent)”"
+            alert.informativeText = "줄일 수 있는 이미지가 없거나 이미 충분히 압축되어 있어, 줄이지 않은 채로 저장했습니다. (\(beforeText))\n“\(url.lastPathComponent)”"
         }
         alert.addButton(withTitle: "확인")
         alert.runModal()
@@ -2102,6 +2245,7 @@ final class PDFEditorModel {
 
     /// 저장하지 않은 편집이 있으면 확인을 받는다. 계속 진행해도 되면 true.
     func confirmDiscardIfNeeded() -> Bool {
+        commitFormEditing()
         guard isEdited else { return true }
 
         let alert = NSAlert()

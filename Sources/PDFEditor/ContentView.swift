@@ -183,7 +183,10 @@ private struct InitialSplitWidth: NSViewRepresentable {
             while let node = current, !(node is NSSplitView) {
                 current = node.superview
             }
-            (current as? NSSplitView)?.setPosition(width, ofDividerAt: 0)
+            guard let split = current as? NSSplitView else { return }
+            // 기본 구분선은 너무 얇아 마우스로 잡기 어려우므로, 손잡이가 있는 넓은 구분선을 쓴다.
+            split.dividerStyle = .paneSplitter
+            split.setPosition(width, ofDividerAt: 0)
         }
         return view
     }

@@ -8,6 +8,11 @@ let package = Package(
         .executableTarget(
             name: "PDFEditor",
             path: "Sources/PDFEditor"
+        ),
+        .testTarget(
+            name: "PDFEditorTests",
+            dependencies: ["PDFEditor"],
+            path: "Tests/PDFEditorTests"
         )
     ]
 )
