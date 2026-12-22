@@ -100,6 +100,8 @@ extension URL {
 final class DocumentCoordinator: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemValidation {
     /// 열려 있는 문서 창의 관리 객체 목록이다.
     private var controllers: [DocumentWindowController] = []
+    /// 문서 창을 한 번이라도 띄웠는가.
+    private var hasShownDocument = false
     private var aboutWindow: NSWindow?
     private let updateChecker = AppUpdateChecker()
 
@@ -133,6 +135,7 @@ final class DocumentCoordinator: NSObject, NSApplicationDelegate, NSWindowDelega
     private func show(_ controller: DocumentWindowController, in anchor: NSWindow?) {
         guard let window = controller.window else { return }
         controllers.append(controller)
+        hasShownDocument = true
         if let anchor, controllers.contains(where: { $0.window === anchor }), anchor !== window {
             anchor.addTabbedWindow(window, ordered: .above)
         }
@@ -222,7 +225,10 @@ final class DocumentCoordinator: NSObject, NSApplicationDelegate, NSWindowDelega
         controllers.removeAll { $0 === controller }
     }
 
-    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+    /// 앱을 켜면서 연 PDF의 암호 입력을 취소했을 때, 알림창이 마지막 창으로 여겨져 앱이 꺼지지 않게 한다.
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+        hasShownDocument && controllers.isEmpty
+    }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         for controller in controllers {
@@ -249,7 +255,7 @@ final class DocumentCoordinator: NSObject, NSApplicationDelegate, NSWindowDelega
             if let editor = TextUndo.editor(in: NSApp.keyWindow) { return editor.undoManager?.canRedo == true }
             return active?.model.canRedo == true
         case "새 이름으로 저장…", "페이지를 이미지로 저장…", "선택한 페이지를 PDF로 저장…",
-             "PDF 자동 분할…", "용량 줄여 저장…", "인쇄…", "찾기…", "다음 찾기", "이전 찾기":
+             "PDF 자동 분할…", "용량 줄여 저장…", "암호 설정…", "인쇄…", "찾기…", "다음 찾기", "이전 찾기":
             return active?.model.document != nil
         default: return true
         }
@@ -298,6 +304,7 @@ final class DocumentCoordinator: NSObject, NSApplicationDelegate, NSWindowDelega
             if let model = self?.active?.model { NotificationCenter.default.post(name: .showPDFSplit, object: model) }
         })
         file.addItem(item("용량 줄여 저장…") { [weak self] in self?.active?.model.saveCompressed() })
+        file.addItem(item("암호 설정…") { [weak self] in self?.active?.model.presentPasswordSettings() })
         file.addItem(item("인쇄…", key: "p") { [weak self] in self?.active?.model.printDocument() })
         let edit = menu("편집")
         edit.addItem(item("실행 취소", key: "z") { [weak self] in
