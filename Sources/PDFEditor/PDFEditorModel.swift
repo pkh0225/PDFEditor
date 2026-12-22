@@ -222,6 +222,21 @@ final class PDFEditorModel {
     @ObservationIgnored private var recoveryTask: Task<Void, Never>?
     private var recoveredDirty = false
 
+    /// 열린 문서가 지켜야 할 암호와 편집 제한. 없으면 nil.
+    private(set) var protection: PDFProtection?
+    /// 다음 저장 때 적용할 암호 변경. 실행 취소 기록에는 남지 않는다.
+    private(set) var passwordChange: PDFProtection.Change?
+    /// 다음에 저장할 파일의 보호 상태
+    private var targetProtection: PDFProtection? {
+        switch passwordChange {
+        case let .set(password): return PDFProtection(password: password)
+        case .remove: return nil
+        case nil: return protection
+        }
+    }
+    /// 발췌·분할한 PDF에 걸 보호 상태
+    var derivedProtection: PDFProtection? { targetProtection?.forDerivedFile }
+
     /// 양식 칸 하나의 입력 상태.
     private struct FormValue: Equatable {
         let text: String?
@@ -245,7 +260,7 @@ final class PDFEditorModel {
     /// 맞춤 배율을 우리가 적용하는 중인지. 이 동안의 배율 알림은 맞춤 모드를 끄지 않는다.
     @ObservationIgnored private var applyingFit = false
 
-    var isEdited: Bool { document != nil && (recoveredDirty || formEdited || undoStack.last?.id != savedTopID) }
+    var isEdited: Bool { document != nil && (recoveredDirty || formEdited || passwordChange != nil || undoStack.last?.id != savedTopID) }
     var canUndo: Bool { !undoStack.isEmpty }
     var canRedo: Bool { !redoStack.isEmpty }
 
@@ -381,6 +396,8 @@ final class PDFEditorModel {
 
     /// 소유자 암호로 일부 편집이 막힌 문서인가.
     var isEditingRestricted: Bool {
+        // 문서의 권한은 관찰되지 않으므로, 소유자 암호를 확인했을 때 화면이 바뀌도록 읽어 둔다.
+        _ = protection
         guard let document else { return false }
         return !document.allowsDocumentAssembly || !document.allowsCommenting
     }
@@ -468,16 +485,13 @@ final class PDFEditorModel {
             showError("PDF 파일을 열 수 없습니다.")
             return
         }
-        if doc.isLocked && !doc.unlock(withPassword: "") {
-            showError("암호로 보호된 PDF는 아직 지원하지 않습니다.")
-            return
-        }
+        guard case let .opened(password) = PasswordPrompt.unlock(doc, name: url.lastPathComponent) else { return }
         guard doc.pageCount > 0 else {
             showError("페이지가 없는 PDF입니다.")
             return
         }
 
-        load(doc, url: url)
+        load(doc, url: url, protection: PDFProtection(document: doc, password: password, source: data))
         NSDocumentController.shared.noteNewRecentDocumentURL(url)
     }
 
@@ -494,7 +508,7 @@ final class PDFEditorModel {
     }
 
     /// 문서를 교체하고 페이지 목록과 편집 기록을 초기화한다.
-    private func load(_ doc: PDFDocument, url: URL?, recovering: Bool = false) {
+    private func load(_ doc: PDFDocument, url: URL?, protection: PDFProtection? = nil, recovering: Bool = false) {
         recoveryTask?.cancel()
         recoveryTask = nil
         if !recovering, document != nil {
@@ -502,6 +516,8 @@ final class PDFEditorModel {
             recoveryID = UUID()
         }
         recoveredDirty = recovering
+        self.protection = protection
+        passwordChange = nil
         lastFitViewWidth = 0
         fitScale = 0
         findTask?.cancel()
@@ -835,6 +851,13 @@ final class PDFEditorModel {
                     failed.append(url.lastPathComponent)
                     continue
                 }
+                guard case .opened = PasswordPrompt.unlock(source, name: url.lastPathComponent) else {
+                    return  // 취소: 아무것도 추가하지 않는다.
+                }
+                guard source.pageCount > 0 else {
+                    failed.append(url.lastPathComponent)
+                    continue
+                }
                 // 여러 장짜리 PDF만 미리 보기로 보여주고 넣을 페이지를 고르게 한다. (기본: 전체 선택)
                 var indices = Array(0..<source.pageCount)
                 if source.pageCount > 1 {
@@ -892,11 +915,10 @@ final class PDFEditorModel {
         selectedIDs = Set(copies.map(\.id))
     }
 
-    /// PDF 파일을 읽어 문서로 돌려준다. 열 수 없거나 암호가 걸려 있으면 nil.
+    /// PDF 파일을 읽어 문서로 돌려준다. 열 수 없으면 nil. 암호가 걸려 있으면 잠긴 채로 돌려준다.
     private static func loadPDF(at url: URL) -> PDFDocument? {
         guard let data = try? Data(contentsOf: url), let doc = PDFDocument(data: data) else { return nil }
-        if doc.isLocked && !doc.unlock(withPassword: "") { return nil }
-        return doc.pageCount > 0 ? doc : nil
+        return doc
     }
 
     /// 편집을 적용하고 실행 취소 기록에 추가한다.
@@ -929,11 +951,18 @@ final class PDFEditorModel {
     }
 
     /// 현재 문서의 복구 사본을 기록한다.
-    private func saveRecovery() {
+    func saveRecovery() {
         guard isEdited, let document else { return }
-        let data = AnnotationFactory.withScreenDrawingVisible(in: document) { document.dataRepresentation() }
-        pdfView.prepareScreenStrokes()
-        if let data { try? RecoveryStore.save(data, source: fileURL, id: recoveryID) }
+        // 암호를 풀기로 했더라도 저장하기 전까지는 사본에 원래 암호를 유지한다.
+        let target = passwordChange == .remove ? protection : targetProtection
+        do {
+            let output = try protectedOutput(of: document, target: target)
+            try? RecoveryStore.save(output.data, source: fileURL, id: recoveryID)
+        }
+        catch {
+            // 암호를 유지할 수 없는 사본은 디스크에 남기지 않는다.
+            RecoveryStore.clear(recoveryID)
+        }
     }
 
     /// 복구 사본을 열거나 삭제할지 사용자에게 묻는다.
@@ -951,9 +980,13 @@ final class PDFEditorModel {
                 showError("복구 사본을 열 수 없습니다.")
                 return
             }
+            // 암호 입력을 취소하면 사본을 그대로 두고 다음에 다시 묻는다.
+            let name = recovery.source?.lastPathComponent ?? "제목 없음.pdf"
+            guard case let .opened(password) = PasswordPrompt.unlock(doc, name: name) else { return }
             guard confirmDiscardIfNeeded() else { return }
             recoveryID = id
-            load(doc, url: recovery.source, recovering: true)
+            load(doc, url: recovery.source, protection: PDFProtection(document: doc, password: password, source: recovery.data),
+                 recovering: true)
         case .alertSecondButtonReturn:
             RecoveryStore.clear(id)
         default:
@@ -1825,6 +1858,7 @@ final class PDFEditorModel {
 
     private func exportImages(document: PDFDocument, previews: [NSImage]) {
         guard self.document === document, document.pageCount > 0 else { return }
+        if targetProtection?.openPassword != nil, !PasswordPrompt.confirmUnprotectedImages() { return }
         let fileName = fileURL?.deletingPathExtension().lastPathComponent ?? "제목 없음"
         guard let indices = PDFPagePicker.run(
             document: document,
@@ -2010,8 +2044,14 @@ final class PDFEditorModel {
             }
         }
         pdfView.prepareScreenStrokes()
-        if output.pageCount == 0 || !output.write(to: url) {
-            showError("PDF를 저장하지 못했습니다.")
+        do {
+            guard output.pageCount > 0 else { throw PDFProtection.Failure.data }
+            // 암호가 걸린 문서에서 고른 페이지도 같은 암호로 보호한다.
+            let data = try PDFProtection.data(from: output, target: derivedProtection).data
+            try data.write(to: url, options: .atomic)
+        }
+        catch {
+            showError("PDF를 저장하지 못했습니다.\n\(error.localizedDescription)")
             return
         }
         NSWorkspace.shared.activateFileViewerSelecting([url])
@@ -2089,45 +2129,33 @@ final class PDFEditorModel {
         panel.message = "용량을 줄인 PDF를 저장할 이름을 입력하세요"
         guard panel.runModal() == .OK, let url = panel.url, confirmNotOpenElsewhere(url) else { return }
 
-        // 줄이기 전 크기는 지금 저장할 때와 같은 방식으로 잰다.
-        let original = AnnotationFactory.withScreenDrawingVisible(in: document) {
-            document.dataRepresentation()
+        guard let saved = makeSaveData(of: document, compression: strength) else { return }
+        do {
+            try saved.output.data.write(to: url, options: .atomic)
         }
-        pdfView.prepareScreenStrokes()
-        if let originalData = original {
-            let compressedData = compressWithProgress(originalData, strength: strength)
-            // 이미 충분히 압축된 파일은 다시 압축하면 오히려 커질 수 있다. 그럴 때는 줄이지 않은 데이터를 쓴다.
-            let reduced = compressedData.count < originalData.count
-            do {
-                try (reduced ? compressedData : originalData).write(to: url, options: .atomic)
-            }
-            catch {
-                showError("저장하지 못했습니다.\n\(error.localizedDescription)")
-                return
-            }
+        catch {
+            showError("저장하지 못했습니다.\n\(error.localizedDescription)")
+            return
+        }
 
-            let alert = NSAlert()
-            alert.alertStyle = .informational
-            let before = Self.fileSizeText(originalData.count)
-            if reduced {
-                let after = Self.fileSizeText(compressedData.count)
-                let percent = Int((Double(originalData.count - compressedData.count) / Double(originalData.count) * 100).rounded())
-                alert.messageText = "용량을 줄여 저장했습니다"
-                alert.informativeText = "\(before) → \(after) (\(percent)% 감소)\n“\(url.lastPathComponent)”"
-            }
-            else {
-                alert.messageText = "이 문서는 용량이 줄지 않았습니다"
-                alert.informativeText = "줄일 수 있는 이미지가 없거나 이미 충분히 압축되어 있어, 줄이지 않은 채로 저장했습니다. (\(before))\n“\(url.lastPathComponent)”"
-            }
-            alert.addButton(withTitle: "Finder에서 보기")
-            let close = alert.addButton(withTitle: "닫기")
-            close.keyEquivalent = "\u{1b}"
-            if alert.runModal() == .alertFirstButtonReturn {
-                NSWorkspace.shared.activateFileViewerSelecting([url])
-            }
+        let alert = NSAlert()
+        alert.alertStyle = .informational
+        let before = Self.fileSizeText(saved.originalSize)
+        if saved.output.data.count < saved.originalSize {
+            let after = Self.fileSizeText(saved.output.data.count)
+            let percent = Int((Double(saved.originalSize - saved.output.data.count) / Double(saved.originalSize) * 100).rounded())
+            alert.messageText = "용량을 줄여 저장했습니다"
+            alert.informativeText = "\(before) → \(after) (\(percent)% 감소)\n“\(url.lastPathComponent)”"
         }
         else {
-            showError("용량을 줄인 PDF를 만들 수 없습니다.")
+            alert.messageText = "이 문서는 용량이 줄지 않았습니다"
+            alert.informativeText = "줄일 수 있는 이미지가 없거나 이미 충분히 압축되어 있어, 줄이지 않은 채로 저장했습니다. (\(before))\n“\(url.lastPathComponent)”"
+        }
+        alert.addButton(withTitle: "Finder에서 보기")
+        let close = alert.addButton(withTitle: "닫기")
+        close.keyEquivalent = "\u{1b}"
+        if alert.runModal() == .alertFirstButtonReturn {
+            NSWorkspace.shared.activateFileViewerSelecting([url])
         }
     }
 
@@ -2191,37 +2219,97 @@ final class PDFEditorModel {
             showError("PDF 데이터를 만들 수 없습니다.")
             return false
         }
-        let original = AnnotationFactory.withScreenDrawingVisible(in: document) {
-            document.dataRepresentation()
+        guard let saved = makeSaveData(of: document, compression: compression) else { return false }
+        do {
+            try saved.output.data.write(to: url, options: .atomic)
         }
-        pdfView.prepareScreenStrokes()
-        if let originalData = original {
-            var data = originalData
+        catch {
+            showError("저장하지 못했습니다.\n\(error.localizedDescription)")
+            return false
+        }
+        protection = saved.output.isRewritten ? targetProtection?.afterRewriting : targetProtection
+        passwordChange = nil
+        fileURL = url
+        savedTopID = undoStack.last?.id
+        recoveredDirty = false
+        captureFormBaseline()
+        recoveryTask?.cancel()
+        recoveryTask = nil
+        RecoveryStore.clear(recoveryID)
+        NSDocumentController.shared.noteNewRecentDocumentURL(url)
+        if compression != nil {
+            showCompressionResult(before: saved.originalSize, after: saved.output.data.count, url: url)
+        }
+        return true
+    }
+
+    /// 화면에서만 숨긴 그림까지 넣어 보호 상태를 지킨 데이터를 만든다.
+    private func protectedOutput(of document: PDFDocument, target: PDFProtection?) throws -> PDFProtection.Output {
+        defer { pdfView.prepareScreenStrokes() }
+        return try AnnotationFactory.withScreenDrawingVisible(in: document) {
+            Result { try PDFProtection.data(from: document, target: target) }
+        }.get()
+    }
+
+    /// 저장할 데이터와 용량을 줄이기 전 크기를 만든다. 만들 수 없거나 사용자가 취소하면 nil.
+    private func makeSaveData(of document: PDFDocument, compression: CompressionStrength?) -> (output: PDFProtection.Output, originalSize: Int)? {
+        do {
+            let target = targetProtection
+            let original = try protectedOutput(of: document, target: target)
+            var output = original
             if let compression {
-                data = compressWithProgress(originalData, strength: compression)
+                output = try compressed(original, of: document, target: target, strength: compression)
             }
-            do {
-                try data.write(to: url, options: .atomic)
-            }
-            catch {
-                showError("저장하지 못했습니다.\n\(error.localizedDescription)")
-                return false
-            }
-            fileURL = url
-            savedTopID = undoStack.last?.id
-            recoveredDirty = false
-            captureFormBaseline()
-            recoveryTask?.cancel()
-            recoveryTask = nil
-            RecoveryStore.clear(recoveryID)
-            NSDocumentController.shared.noteNewRecentDocumentURL(url)
-            if compression != nil {
-                showCompressionResult(before: originalData.count, after: data.count, url: url)
-            }
-            return true
+            // 암호를 직접 바꿀 때와 앱이 이미 새로 암호화한 문서는 다시 묻지 않는다.
+            if output.isRewritten, passwordChange == nil, protection?.isRewritten == false, !PasswordPrompt.confirmRewriting() { return nil }
+            return (output, original.data.count)
         }
-        showError("PDF 데이터를 만들 수 없습니다.")
-        return false
+        catch {
+            showError(error.localizedDescription)
+            return nil
+        }
+    }
+
+    /// 용량을 줄인 데이터. 암호화된 데이터는 줄일 수 없으므로 암호를 걸기 전에 줄인다.
+    /// 이미 충분히 압축된 파일은 다시 압축하면 커질 수 있다. 그럴 때는 줄이지 않은 데이터를 돌려준다.
+    private func compressed(_ original: PDFProtection.Output, of document: PDFDocument, target: PDFProtection?,
+                            strength: CompressionStrength) throws -> PDFProtection.Output {
+        guard let target else {
+            let data = compressWithProgress(original.data, strength: strength)
+            return data.count < original.data.count ? PDFProtection.Output(data: data, isRewritten: false) : original
+        }
+        guard target.canEncrypt else { return original }
+        let plain = try AnnotationFactory.withScreenDrawingVisible(in: document) {
+            Result { try PDFProtection.unprotectedData(from: document) }
+        }.get()
+        pdfView.prepareScreenStrokes()
+        let reduced = compressWithProgress(plain, strength: strength)
+        guard reduced.count < plain.count, let source = PDFDocument(data: reduced) else { return original }
+        let data = try target.encrypted(source)
+        return data.count < original.data.count ? PDFProtection.Output(data: data, isRewritten: true) : original
+    }
+
+    // MARK: - 암호
+
+    /// 암호를 설정·변경·해제한다. 다음에 저장할 때 적용된다.
+    func presentPasswordSettings() {
+        guard let document else { return }
+        if passwordChange == nil, protection?.needsOwnerPassword == true {
+            guard let owner = PasswordPrompt.unlockOwner(document) else { return }
+            protection?.confirmOwner(owner)
+            pdfView.allowsAnnotationEditing = document.allowsCommenting
+        }
+        guard let change = PasswordPrompt.askChange(isProtected: targetProtection != nil) else { return }
+        changePassword(change)
+    }
+
+    func changePassword(_ change: PDFProtection.Change) {
+        guard document != nil else { return }
+        // 원래 암호가 없던 문서는 풀 암호도 없다.
+        passwordChange = change == .remove && protection == nil ? nil : change
+        scheduleRecovery()
+        // 암호 없이 남긴 이전 사본이 있으면 기다리지 않고 바꾼다.
+        if case .set = passwordChange { saveRecovery() }
     }
 
     /// 용량을 줄여 저장한 결과를 보여 준다.

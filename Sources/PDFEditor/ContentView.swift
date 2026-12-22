@@ -79,7 +79,7 @@ struct ContentView: View {
         .sheet(isPresented: $showSplit) {
             if let document = model.document {
                 SplitPDFSheet(document: document, name: model.fileURL?.deletingPathExtension().lastPathComponent ?? "제목 없음",
-                              sourceURL: model.fileURL)
+                              sourceURL: model.fileURL, protection: model.derivedProtection)
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: .showPDFSplit)) { notification in

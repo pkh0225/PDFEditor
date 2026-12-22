@@ -11,6 +11,8 @@ struct SplitPDFSheet: View {
     let document: PDFDocument
     let name: String
     let sourceURL: URL?
+    /// 나눈 파일에 걸 보호 상태
+    let protection: PDFProtection?
     @Environment(\.dismiss) private var dismiss
     @State private var count = "10"
     @State private var working = false
@@ -85,7 +87,7 @@ struct SplitPDFSheet: View {
                         output.insert(copied, at: output.pageCount)
                     }
                     let url = folder.appendingPathComponent("\(name)_\(start + 1)-\(end).pdf")
-                    guard let data = output.dataRepresentation() else { throw SplitError.page }
+                    let data = try PDFProtection.data(from: output, target: protection).data
                     try data.write(to: url, options: .atomic)
                     progress += 1
                     await Task.yield()
