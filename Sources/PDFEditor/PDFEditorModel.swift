@@ -1293,10 +1293,26 @@ final class PDFEditorModel {
         }
 
         applyingFit = true
+        // PDFKit은 화면 가운데를 기준으로 배율을 바꿔 위쪽이 밀려난다. 첫 페이지 맨 위를 보던 중이면 그대로 둔다.
+        // 여러 쪽이 함께 보이면 PDFKit의 현재 페이지는 화면 가운데 페이지이므로 고른 페이지로 판단한다.
+        let staysAtTop = (selectedIndex ?? 0) == 0 && isAtTop
         pdfView.autoScales = false
         pdfView.scaleFactor = scale
+        if staysAtTop, let content = pdfView.documentView {
+            pdfView.layoutDocumentView()
+            let visible = content.visibleRect
+            content.scroll(CGPoint(x: visible.minX, y: content.isFlipped ? 0 : content.bounds.maxY - visible.height))
+        }
         scaleFactor = pdfView.scaleFactor
         applyingFit = false
+    }
+
+    /// 문서의 맨 위가 보이는가. 맨 위에는 쪽 사이 여백이 조금 있다.
+    private var isAtTop: Bool {
+        guard let content = pdfView.documentView else { return false }
+        let visible = content.visibleRect
+        return content.isFlipped ? visible.minY <= 10
+                                 : visible.maxY >= content.bounds.maxY - 10
     }
 
     /// 현재 보고 있는(선택된) 페이지를 90° 회전 (기본: 오른쪽). 썸네일에서 여러 장을 골랐으면 그 페이지들을 돌린다.
