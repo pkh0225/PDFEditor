@@ -3,6 +3,7 @@ import SwiftUI
 /// 오른쪽 상세 화면 위쪽 툴바:
 /// 페이지 이동 · 확대/축소 · 화면 맞춤 · 회전 · 텍스트/손글씨 도구 · 실행 취소/다시 실행
 struct DetailToolbar: View {
+    /// 화면과 기능에서 사용하는 PDF 편집 상태다.
     let model: PDFEditorModel
 
     @State private var pageText = ""
@@ -254,6 +255,7 @@ struct DetailToolbar: View {
 
 /// 새로 만들 텍스트/손글씨의 기본 색과 크기(글자 크기 / 선 굵기)를 고르는 팝오버
 private struct StylePopover: View {
+    /// 화면과 기능에서 사용하는 PDF 편집 상태다.
     let model: PDFEditorModel
 
     var body: some View {

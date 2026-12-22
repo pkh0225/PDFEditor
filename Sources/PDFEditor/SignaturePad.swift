@@ -62,6 +62,7 @@ enum SignaturePad {
 }
 
 @MainActor
+/// 마우스 입력으로 서명 획을 수집한다.
 private final class SignatureCanvas: NSView {
     private var strokes: [[NSPoint]] = []
     private var current: [NSPoint] = []

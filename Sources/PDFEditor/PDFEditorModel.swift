@@ -5,6 +5,7 @@ import UniformTypeIdentifiers
 
 /// 문서 안의 페이지 하나(썸네일 목록의 행 하나)에 대응한다.
 @MainActor @Observable
+/// 문서 페이지와 썸네일 갱신 상태를 묶는다.
 final class PageEntry: Identifiable {
     let id = UUID()
     var page: PDFPage
@@ -66,6 +67,7 @@ enum PageEdit {
     }
 }
 
+/// 용지 영역과 표시 영역을 크기 변경 전후에 보관한다.
 struct PageBoxes {
     let media: CGRect
     let crop: CGRect
@@ -76,13 +78,16 @@ enum PagePlacement {
     case up, down, first, last
 }
 
+/// 편집 동작과 고유 기록 번호를 보관한다.
 struct EditRecord {
     let id = UUID()
     let edit: PageEdit
 }
 
 @MainActor @Observable
+/// 문서별 페이지, 주석, 저장 상태와 편집 기록을 관리한다.
 final class PDFEditorModel {
+    /// 문서별 복구 사본을 구분하는 식별자다.
     private var recoveryID = UUID()
     var onOpenRequested: ((URL) -> Void)?
     var onNewRequested: (() -> Void)?
@@ -103,11 +108,14 @@ final class PDFEditorModel {
     private(set) var entries: [PageEntry] = []
     var selectedID: PageEntry.ID?
     var cropTarget: PageEntry?
+    /// 용지 크기를 변경할 페이지 목록이다.
     var resizeTargets: [PageEntry] = []
     var isResizePresented = false
     var decorationMode: PageDecorationMode?
+    /// 주석 목록 패널의 표시 여부다.
     var showsAnnotations = false
 
+    /// 주석이 있는 페이지와 위치로 이동한다.
     func focusAnnotation(_ annotation: PDFAnnotation, on entry: PageEntry) {
         guard entries.contains(where: { $0 === entry }) else { return }
         setTool(.select)
@@ -128,6 +136,7 @@ final class PDFEditorModel {
         perform(.removeAnnotation(annotation: annotation, entry: entry))
     }
 
+    /// 선택 범위에 워터마크 또는 페이지 번호를 추가한다.
     func addPageDecoration(_ mode: PageDecorationMode, text: String, size: CGFloat, opacity: Double,
                            start: Int, allPages: Bool) {
         let targets = allPages ? entries : selectedEntries
@@ -188,6 +197,7 @@ final class PDFEditorModel {
     @ObservationIgnored private var pageFitTask: Task<Void, Never>?
     @ObservationIgnored private var needsInitialFit = false
 
+    /// 뷰가 창에 연결되면 첫 페이지를 화면에 맞춘다.
     func prepareInitialDisplay() {
         guard needsInitialFit, pdfView.window != nil, pdfView.bounds.width > 20,
               let first = entries.first else { return }
@@ -314,6 +324,7 @@ final class PDFEditorModel {
         requestOpen(url)
     }
 
+    /// 파일에서 PDF를 읽어 현재 편집 모델에 연다.
     func open(url: URL) {
         guard url.pathExtension.lowercased() == "pdf" else {
             showError("PDF 파일만 열 수 있습니다.")
@@ -351,6 +362,7 @@ final class PDFEditorModel {
         load(doc, url: nil)
     }
 
+    /// 문서를 교체하고 페이지 목록과 편집 기록을 초기화한다.
     private func load(_ doc: PDFDocument, url: URL?, recovering: Bool = false) {
         recoveryTask?.cancel()
         recoveryTask = nil
@@ -442,6 +454,7 @@ final class PDFEditorModel {
         }
     }
 
+    /// 현재 페이지 변경을 썸네일 선택과 맞춤 상태에 반영한다.
     private func pdfPageChanged() {
         if isFitToWindow, let page = pdfView.currentPage, page !== fittedPage {
             pageFitTask?.cancel()
@@ -754,6 +767,7 @@ final class PDFEditorModel {
         return doc.pageCount > 0 ? doc : nil
     }
 
+    /// 편집을 적용하고 실행 취소 기록에 추가한다.
     private func perform(_ edit: PageEdit) {
         apply(edit)
         undoStack.append(EditRecord(edit: edit))
@@ -761,6 +775,7 @@ final class PDFEditorModel {
         scheduleRecovery()
     }
 
+    /// 편집 상태에 따라 복구 사본 저장을 예약한다.
     private func scheduleRecovery() {
         guard isEdited else {
             recoveryTask?.cancel()
@@ -777,6 +792,7 @@ final class PDFEditorModel {
         }
     }
 
+    /// 현재 문서의 복구 사본을 기록한다.
     private func saveRecovery() {
         guard isEdited, let document else { return }
         let data = AnnotationFactory.withScreenDrawingVisible(in: document) { document.dataRepresentation() }
@@ -784,6 +800,7 @@ final class PDFEditorModel {
         if let data { try? RecoveryStore.save(data, source: fileURL, id: recoveryID) }
     }
 
+    /// 복구 사본을 열거나 삭제할지 사용자에게 묻는다.
     func offerRecovery(_ id: UUID) {
         guard let recovery = RecoveryStore.read(id) else { return }
         let alert = NSAlert()
@@ -814,6 +831,7 @@ final class PDFEditorModel {
         RecoveryStore.clear(recoveryID)
     }
 
+    /// 마지막 편집의 역동작을 적용한다.
     func undo() {
         guard let record = undoStack.popLast() else { return }
         apply(record.edit.inverse)
@@ -821,6 +839,7 @@ final class PDFEditorModel {
         scheduleRecovery()
     }
 
+    /// 실행 취소한 편집을 다시 적용한다.
     func redo() {
         guard let record = redoStack.popLast() else { return }
         apply(record.edit)
@@ -1656,6 +1675,7 @@ final class PDFEditorModel {
         }
     }
 
+    /// 선택한 페이지를 JPG 파일로 내보낸다.
     func exportPagesAsImages() {
         guard let document, document.pageCount > 0 else { return }
         prepareExportPreviews(for: document) { [weak self] previews in
@@ -2009,6 +2029,7 @@ final class PDFEditorModel {
         ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file)
     }
 
+    /// 현재 PDF 데이터를 지정한 경로에 저장한다.
     private func write(to url: URL, compression: CompressionStrength? = nil) -> Bool {
         guard let document else {
             showError("PDF 데이터를 만들 수 없습니다.")
@@ -2106,6 +2127,7 @@ final class PDFEditorModel {
 
 /// 저장 창과 저장 확인 창 아래에 붙는 "용량 줄이기" 선택지.
 @MainActor
+/// 저장 창에서 용량 줄이기 옵션을 제공한다.
 final class CompressionAccessory: NSView {
     private let checkbox = NSButton(checkboxWithTitle: "용량 줄이기", target: nil, action: nil)
     private let popup = NSPopUpButton(frame: .zero, pullsDown: false)
@@ -2159,6 +2181,7 @@ final class CompressionAccessory: NSView {
 
 /// 용량 줄이기 강도 팝업에서 고른 항목의 설명을 아래에 보여 준다.
 @MainActor
+/// 선택한 압축 강도에 맞춰 설명을 갱신한다.
 private final class StrengthDetailUpdater: NSObject {
     private let popup: NSPopUpButton
     private let detail: NSTextField

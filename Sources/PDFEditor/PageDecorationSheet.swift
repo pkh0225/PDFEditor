@@ -1,5 +1,6 @@
 import SwiftUI
 
+/// 워터마크와 페이지 번호 추가 모드를 구분한다.
 enum PageDecorationMode: String, Identifiable {
     case watermark, number
     var id: Self { self }
@@ -7,6 +8,7 @@ enum PageDecorationMode: String, Identifiable {
 
 /// 워터마크 또는 페이지 번호를 한 번에 추가한다.
 struct PageDecorationSheet: View {
+    /// 화면과 기능에서 사용하는 PDF 편집 상태다.
     let model: PDFEditorModel
     let mode: PageDecorationMode
     @Environment(\.dismiss) private var dismiss
