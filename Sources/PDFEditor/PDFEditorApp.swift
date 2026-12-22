@@ -97,19 +97,24 @@ extension URL {
 
 @MainActor
 /// 문서 창과 탭의 생성, 전환, 종료를 관리한다.
-final class DocumentCoordinator: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemValidation {
+final class DocumentCoordinator: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemValidation, NSMenuDelegate {
     /// 열려 있는 문서 창의 관리 객체 목록이다.
     private var controllers: [DocumentWindowController] = []
     /// 문서 창을 한 번이라도 띄웠는가.
     private var hasShownDocument = false
     private var aboutWindow: NSWindow?
     private let updateChecker = AppUpdateChecker()
+    private let recentMenu = NSMenu(title: "최근 파일 열기")
+    /// 최근 연 파일 목록. 시스템이 관리하며 앱을 다시 켜도 유지된다.
+    var recentURLs: () -> [URL] = { NSDocumentController.shared.recentDocumentURLs }
 
     private var active: DocumentWindowController? {
         controllers.first { $0.window === NSApp.keyWindow }
             ?? controllers.first { $0.window === NSApp.mainWindow }
             ?? controllers.last
     }
+    /// 지금 메뉴 명령을 받는 문서
+    var activeModel: PDFEditorModel? { active?.model }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
@@ -255,8 +260,14 @@ final class DocumentCoordinator: NSObject, NSApplicationDelegate, NSWindowDelega
             if let editor = TextUndo.editor(in: NSApp.keyWindow) { return editor.undoManager?.canRedo == true }
             return active?.model.canRedo == true
         case "새 이름으로 저장…", "페이지를 이미지로 저장…", "선택한 페이지를 PDF로 저장…",
-             "PDF 자동 분할…", "용량 줄여 저장…", "암호 설정…", "인쇄…", "찾기…", "다음 찾기", "이전 찾기":
+             "PDF 자동 분할…", "용량 줄여 저장…", "암호 설정…", "인쇄…", "찾기…", "다음 찾기", "이전 찾기",
+             "확대", "축소", "실제 크기":
             return active?.model.document != nil
+        case "창 너비에 맞추기":
+            let model = active?.model
+            menuItem.state = model?.document != nil && model?.isFitToWindow == true ? .on : .off
+            return model?.document != nil
+        case "메뉴 지우기": return !recentURLs().isEmpty
         default: return true
         }
     }
@@ -270,7 +281,28 @@ final class DocumentCoordinator: NSObject, NSApplicationDelegate, NSWindowDelega
         return item
     }
 
-    private func installMenu() {
+    /// 최근 파일 메뉴를 열 때마다 목록을 새로 채운다.
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        guard menu === recentMenu else { return }
+        menu.removeAllItems()
+        let urls = recentURLs()
+        for url in urls {
+            // 이름이 같은 파일은 폴더 이름으로 구분한다.
+            let name = url.lastPathComponent
+            let isDuplicated = urls.filter { $0.lastPathComponent == name }.count > 1
+            let title = isDuplicated ? "\(name) — \(url.deletingLastPathComponent().lastPathComponent)" : name
+            let entry = item(title) { [weak self] in self?.open(url, in: self?.active?.window) }
+            entry.toolTip = url.path
+            let icon = NSWorkspace.shared.icon(forFile: url.path)
+            icon.size = NSSize(width: 16, height: 16)
+            entry.image = icon
+            menu.addItem(entry)
+        }
+        if !urls.isEmpty { menu.addItem(.separator()) }
+        menu.addItem(item("메뉴 지우기") { NSDocumentController.shared.clearRecentDocuments(nil) })
+    }
+
+    func installMenu() {
         let main = NSMenu()
         func menu(_ title: String) -> NSMenu {
             let root = NSMenuItem(title: title, action: nil, keyEquivalent: "")
@@ -294,6 +326,10 @@ final class DocumentCoordinator: NSObject, NSApplicationDelegate, NSWindowDelega
         file.addItem(item("새 탭", key: "t") { [weak self] in self?.newTab(in: self?.active?.window) })
         file.addItem(item("새 창", key: "n", modifiers: [.command, .shift]) { [weak self] in self?.newTab(in: nil) })
         file.addItem(item("열기…", key: "o") { [weak self] in self?.active?.model.presentOpenPanel() })
+        let recent = NSMenuItem(title: recentMenu.title, action: nil, keyEquivalent: "")
+        recentMenu.delegate = self
+        recent.submenu = recentMenu
+        file.addItem(recent)
         file.addItem(item("탭 닫기", key: "w") { [weak self] in self?.active?.window?.performClose(nil) })
         file.addItem(.separator())
         file.addItem(item("저장", key: "s") { [weak self] in self?.active?.model.save() })
@@ -321,6 +357,16 @@ final class DocumentCoordinator: NSObject, NSApplicationDelegate, NSWindowDelega
         edit.addItem(item("찾기…", key: "f") { [weak self] in self?.active?.model.presentFind() })
         edit.addItem(item("다음 찾기", key: "g") { [weak self] in self?.active?.model.findNext() })
         edit.addItem(item("이전 찾기", key: "g", modifiers: [.command, .shift]) { [weak self] in self?.active?.model.findPrevious() })
+        let view = menu("보기")
+        view.addItem(item("확대", key: "+") { [weak self] in self?.active?.model.zoomIn() })
+        // Shift 없이 누르는 ⌘=도 확대로 받는다.
+        let zoomIn = item("확대", key: "=") { [weak self] in self?.active?.model.zoomIn() }
+        zoomIn.isHidden = true
+        zoomIn.allowsKeyEquivalentWhenHidden = true
+        view.addItem(zoomIn)
+        view.addItem(item("축소", key: "-") { [weak self] in self?.active?.model.zoomOut() })
+        view.addItem(item("실제 크기", key: "0") { [weak self] in self?.active?.model.setZoomPercent(100) })
+        view.addItem(item("창 너비에 맞추기", key: "9") { [weak self] in self?.active?.model.fitToWindow() })
         let windows = menu("윈도우")
         windows.addItem(item("다음 탭", key: "]", modifiers: [.command, .shift]) { [weak self] in self?.cycleTab(1) })
         windows.addItem(item("이전 탭", key: "[", modifiers: [.command, .shift]) { [weak self] in self?.cycleTab(-1) })
