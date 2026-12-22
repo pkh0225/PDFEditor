@@ -7,7 +7,7 @@ private enum AnnotationKind: String, CaseIterable, Identifiable {
     var id: Self { self }
 
     init(_ annotation: PDFAnnotation) {
-        if AnnotationFactory.isFreeText(annotation) { self = .text }
+        if AnnotationFactory.isFreeText(annotation) || annotation is PageLabelAnnotation { self = .text }
         else if AnnotationFactory.isNote(annotation) { self = .note }
         else if AnnotationFactory.isMarkup(annotation) { self = .markup }
         else if AnnotationFactory.canFill(annotation) { self = .shape }

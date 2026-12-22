@@ -1,0 +1,792 @@
+import AppKit
+import PDFKit
+import SwiftUI
+import XCTest
+@testable import PDFEditor
+
+@MainActor
+final class RegressionTests: XCTestCase {
+    private let pageSize = CGSize(width: 400, height: 600)
+
+    // MARK: - 페이지 복사
+
+    func testCopiedPageKeepsImageAndShapes() throws {
+        let makers: [(String, (PDFPage) throws -> PDFAnnotation)] = [
+            ("image", { AnnotationFactory.makeStamp(image: self.redImage(), topLeft: CGPoint(x: 100, y: 400), in: $0, maxWidth: 200) }),
+            ("rectangle", { _ in try self.shape(.rectangle) }),
+            ("ellipse", { _ in try self.shape(.ellipse) }),
+            ("arrow", { _ in try self.shape(.arrow) }),
+        ]
+        for (name, make) in makers {
+            let page = try blankPage()
+            let annotation = try make(page)
+            if let transformable = annotation as? TransformableAnnotation {
+                transformable.rotation = 0.3
+                transformable.place(around: transformable.center, on: page)
+            }
+            page.addAnnotation(annotation)
+            let expected = try darkPixels(page)
+            XCTAssertGreaterThan(expected, 0, name)
+
+            let copied = try XCTUnwrap(page.copy() as? PDFPage)
+            let output = PDFDocument()
+            output.insert(copied, at: 0)
+            let saved = try XCTUnwrap(PDFDocument(data: XCTUnwrap(output.dataRepresentation())))
+            XCTAssertEqual(try darkPixels(XCTUnwrap(saved.page(at: 0))), expected, accuracy: expected / 50 + 5, name)
+        }
+    }
+
+    func testDuplicateInModelKeepsShape() throws {
+        let model = PDFEditorModel()
+        model.newBlankDocument()
+        let entry = try XCTUnwrap(model.entries.first)
+        entry.page.addAnnotation(try shape(.rectangle))
+        AnnotationFactory.hideScreenDrawing(on: entry.page)
+        model.duplicate([entry])
+
+        let document = try XCTUnwrap(model.document)
+        let data = AnnotationFactory.withScreenDrawingVisible(in: document) { document.dataRepresentation() }
+        let saved = try XCTUnwrap(PDFDocument(data: XCTUnwrap(data)))
+        XCTAssertEqual(saved.pageCount, 2)
+        let original = try darkPixels(XCTUnwrap(saved.page(at: 0)))
+        XCTAssertGreaterThan(original, 0)
+        XCTAssertEqual(try darkPixels(XCTUnwrap(saved.page(at: 1))), original)
+    }
+
+    // MARK: - 페이지 다시 그리기
+
+    func testRedrawKeepsCroppedAndRotatedContent() throws {
+        for rotation in [0, 90, 180, 270] {
+            for crop in [CGRect(origin: .zero, size: pageSize), CGRect(x: 100, y: 300, width: 300, height: 300)] {
+                let label = "rotation \(rotation), crop \(crop)"
+                let page = try markedPage()
+                page.rotation = rotation
+                page.setBounds(crop, for: .cropBox)
+                let displayed = rotation % 180 == 0 ? crop.size : CGSize(width: crop.height, height: crop.width)
+                let expected = try darkCenter(page)
+
+                let fitted = try XCTUnwrap(ImagePageFactory.fittingContent(of: page, to: displayed), label)
+                let straightened = try XCTUnwrap(PageDeskew.page(from: page, degrees: 0.0001), label)
+                for result in [fitted, straightened] {
+                    XCTAssertEqual(result.bounds(for: .cropBox).width, displayed.width, accuracy: 1, label)
+                    let center = try darkCenter(result)
+                    XCTAssertEqual(center.x, expected.x, accuracy: 0.01, label)
+                    XCTAssertEqual(center.y, expected.y, accuracy: 0.01, label)
+                }
+            }
+        }
+    }
+
+    func testRedrawDrawsHighlightOnceEvenWhenHiddenOnScreen() throws {
+        let page = try blankPage()
+        page.addAnnotation(try XCTUnwrap(AnnotationFactory.makeStraightStroke(
+            from: CGPoint(x: 100, y: 300), to: CGPoint(x: 300, y: 300), underline: false, color: .red)))
+        let expected = try darkest(page)
+        AnnotationFactory.hideScreenDrawing(on: page)
+        for result in [ImagePageFactory.fittingContent(of: page, to: pageSize), PageDeskew.page(from: page, degrees: 0.0001)] {
+            XCTAssertEqual(try darkest(XCTUnwrap(result)), expected, accuracy: 25)
+        }
+    }
+
+    // MARK: - 양식
+
+    func testFormInputMarksDocumentEditedUntilReverted() throws {
+        let model = PDFEditorModel()
+        model.open(url: try write(formDocument()))
+        XCTAssertFalse(model.isEdited)
+        let widgets = try XCTUnwrap(model.entries.first).page.annotations
+
+        let text = try XCTUnwrap(widgets.first { $0.widgetFieldType == .text })
+        let original = text.widgetStringValue
+        text.widgetStringValue = "입력"
+        model.refreshFormEdited()
+        XCTAssertTrue(model.isEdited)
+        XCTAssertTrue(model.canSave)
+        text.widgetStringValue = original ?? ""
+        text.widgetStringValue = original
+        model.refreshFormEdited()
+        XCTAssertFalse(model.isEdited)
+        model.clearRecoveryAfterDiscard()
+    }
+
+    /// PDFKit이 양식 입력 때 보내는 알림이 모델까지 전달되는지 확인한다.
+    func testFormNotificationsMarkDocumentEdited() async throws {
+        for typesText in [true, false] {
+            let model = PDFEditorModel()
+            model.open(url: try write(formDocument()))
+            // 알림을 기다리는 Task가 시작될 시간을 준다.
+            try await Task.sleep(for: .milliseconds(100))
+            let widgets = try XCTUnwrap(model.entries.first).page.annotations
+            if typesText {
+                let editor = NSTextView(frame: NSRect(x: 0, y: 0, width: 50, height: 20))
+                try XCTUnwrap(widgets.first { $0.widgetFieldType == .text }).widgetStringValue = "입력"
+                NotificationCenter.default.post(name: NSText.didChangeNotification, object: editor)
+                try await Task.sleep(for: .milliseconds(200))
+                XCTAssertFalse(model.isEdited, "다른 입력 칸의 알림에는 반응하지 않아야 한다.")
+                model.pdfView.addSubview(editor)
+                NotificationCenter.default.post(name: NSText.didChangeNotification, object: editor)
+            }
+            else {
+                try XCTUnwrap(widgets.first { $0.widgetFieldType == .button }).buttonWidgetState = .onState
+                NotificationCenter.default.post(name: .PDFViewAnnotationHit, object: model.pdfView)
+            }
+            try await Task.sleep(for: .milliseconds(300))
+            XCTAssertTrue(model.isEdited, typesText ? "text" : "checkbox")
+            model.clearRecoveryAfterDiscard()
+        }
+    }
+
+    // MARK: - 편집 권한
+
+    func testRestrictedDocumentIsReported() throws {
+        let document = PDFDocument()
+        document.insert(try blankPage(), at: 0)
+        let noPermissions = try XCTUnwrap(PDFAccessPermissions(rawValue: 0))
+        let data = try XCTUnwrap(document.dataRepresentation(options: [
+            PDFDocumentWriteOption.ownerPasswordOption: "owner",
+            PDFDocumentWriteOption.userPasswordOption: "",
+            PDFDocumentWriteOption.accessPermissionsOption: NSNumber(value: noPermissions.rawValue),
+        ]))
+        let model = PDFEditorModel()
+        model.open(url: try write(XCTUnwrap(PDFDocument(data: data)), raw: data))
+        XCTAssertTrue(model.isEditingRestricted)
+        XCTAssertFalse(model.pdfView.allowsAnnotationEditing)
+
+        // 막힌 편집은 안내 창을 띄우고 기록을 남기지 않아야 한다.
+        let entry = try XCTUnwrap(model.entries.first)
+        for action in [{ model.rotateRight(entry) }, { model.duplicate([entry]) },
+                       { model.addBlankPage(relativeTo: entry, below: true) }, { model.setTool(.text) },
+                       { model.addPageDecoration(.number, text: "", size: 12, opacity: 1, start: 1, allPages: true) }] {
+            var alerts = 0
+            let timer = Timer(timeInterval: 0.05, repeats: true) { _ in
+                MainActor.assumeIsolated {
+                    if NSApp.modalWindow != nil {
+                        alerts += 1
+                        NSApp.abortModal()
+                    }
+                }
+            }
+            RunLoop.main.add(timer, forMode: .common)
+            action()
+            timer.invalidate()
+            XCTAssertGreaterThan(alerts, 0)
+        }
+        XCTAssertFalse(model.isEdited)
+        XCTAssertFalse(model.canUndo)
+        XCTAssertEqual(model.entries.count, 1)
+        XCTAssertEqual(model.tool, .select)
+    }
+
+    func testOrdinaryDocumentIsNotRestricted() throws {
+        let model = PDFEditorModel()
+        model.newBlankDocument()
+        XCTAssertFalse(model.isEditingRestricted)
+        model.rotateRight(try XCTUnwrap(model.entries.first))
+        XCTAssertTrue(model.isEdited)
+        model.clearRecoveryAfterDiscard()
+    }
+
+    // MARK: - 용량 줄이기
+
+    func testCompressionShrinksImagesAndKeepsEverythingElse() throws {
+        for (type, properties) in [(NSBitmapImageRep.FileType.jpeg, [NSBitmapImageRep.PropertyKey.compressionFactor: 0.95]), (.png, [:])] {
+            let document = PDFDocument()
+            document.insert(try photoPage(type, properties: properties), at: 0)
+            document.insert(try textPage("compress me"), at: 1)
+            let link = PDFAnnotation(bounds: CGRect(x: 10, y: 10, width: 80, height: 20), forType: .link, withProperties: nil)
+            link.url = URL(string: "https://example.com")
+            try XCTUnwrap(document.page(at: 1)).addAnnotation(link)
+            let data = try XCTUnwrap(document.dataRepresentation())
+
+            var previous = data.count
+            for strength in CompressionStrength.allCases {
+                let compressed = PDFCompressor.compressedData(from: data, strength: strength)
+                XCTAssertLessThan(compressed.count, previous, "\(type.rawValue) \(strength)")
+                previous = compressed.count
+                let reopened = try XCTUnwrap(PDFDocument(data: compressed))
+                XCTAssertEqual(reopened.pageCount, 2)
+                let page = try XCTUnwrap(reopened.page(at: 1))
+                XCTAssertTrue(page.string?.contains("compress me") == true)
+                XCTAssertEqual(page.annotations.first?.url, link.url)
+                XCTAssertLessThan(try difference(XCTUnwrap(reopened.page(at: 0)), XCTUnwrap(document.page(at: 0))), 12)
+            }
+            // 압축된 목차(xref stream)를 쓴 결과 파일도 다시 읽을 수 있어야 한다.
+            let low = PDFCompressor.compressedData(from: data, strength: .low)
+            XCTAssertLessThan(PDFCompressor.compressedData(from: low, strength: .high).count, low.count)
+        }
+    }
+
+    func testCompressionLeavesUnsupportedDataUntouched() throws {
+        let document = PDFDocument()
+        document.insert(try textPage("no images"), at: 0)
+        let data = try XCTUnwrap(document.dataRepresentation())
+        XCTAssertEqual(PDFCompressor.compressedData(from: data, strength: .high), data)
+        let garbage = Data("%PDF-1.4 broken startxref 99999".utf8)
+        XCTAssertEqual(PDFCompressor.compressedData(from: garbage, strength: .high), garbage)
+        let truncated = data.prefix(data.count / 2)
+        XCTAssertEqual(PDFCompressor.compressedData(from: Data(truncated), strength: .high), Data(truncated))
+    }
+
+    func testCompressionReportsProgressUpToCompletion() throws {
+        let document = PDFDocument()
+        for index in 0..<3 { document.insert(try photoPage(.jpeg, properties: [.compressionFactor: 0.95], seed: UInt32(index + 1)), at: index) }
+        let data = try XCTUnwrap(document.dataRepresentation())
+        let lock = NSLock()
+        var reports: [Double] = []
+        let compressed = PDFCompressor.compressedData(from: data, strength: .medium) { value in
+            lock.withLock { reports.append(value) }
+        }
+        XCTAssertLessThan(compressed.count, data.count)
+        XCTAssertEqual(reports.count, 3)
+        XCTAssertEqual(try XCTUnwrap(reports.max()), 0.95, accuracy: 0.001)
+        XCTAssertTrue(reports.allSatisfy { $0 > 0 && $0 < 1 })
+    }
+
+    /// 오래 걸리는 작업 중에도 메인 스레드가 움직이고, 창에 퍼센트가 표시되어야 한다.
+    func testProgressPanelShowsPercentWhileMainThreadStaysAlive() throws {
+        _ = NSApplication.shared
+        var texts: Set<String> = []
+        var workedOnMain = true
+        var snapshot: Data?
+        let timer = Timer(timeInterval: 0.05, repeats: true) { _ in
+            MainActor.assumeIsolated {
+                guard let view = NSApp.modalWindow?.contentView else { return }
+                for case let label as NSTextField in view.subviews { texts.insert(label.stringValue) }
+                if snapshot == nil, texts.count > 2, let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) {
+                    view.cacheDisplay(in: view.bounds, to: rep)
+                    snapshot = rep.representation(using: .png, properties: [:])
+                }
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        defer { timer.invalidate() }
+        let result = ProgressPanel.run("작업 중…", over: nil) { report -> Int in
+            workedOnMain = Thread.isMainThread
+            for step in 1...10 {
+                Thread.sleep(forTimeInterval: 0.12)
+                report(Double(step) / 10)
+                report(0) // 늦게 도착한 작은 값은 무시한다.
+            }
+            return 42
+        }
+        XCTAssertEqual(result, 42)
+        XCTAssertFalse(workedOnMain)
+        XCTAssertGreaterThanOrEqual(texts.count, 4, "\(texts)")
+        XCTAssertTrue(texts.contains("작업 중… 50%"), "\(texts)")
+        XCTAssertFalse(texts.contains("작업 중… 0%"))
+        XCTAssertNil(NSApp.modalWindow)
+        if let path = ProcessInfo.processInfo.environment["PROGRESS_SNAPSHOT"] {
+            try snapshot?.write(to: URL(fileURLWithPath: path))
+        }
+    }
+
+    func testProgressPanelIsSkippedForQuickWork() {
+        _ = NSApplication.shared
+        XCTAssertEqual(ProgressPanel.run("작업 중…", over: nil) { _ in 7 }, 7)
+        XCTAssertNil(NSApp.modalWindow)
+    }
+
+    // MARK: - 워터마크 / 페이지 번호
+
+    func testWatermarkOpacityIsAppliedAndSurvivesSaving() throws {
+        let model = PDFEditorModel()
+        model.newBlankDocument()
+        model.addPageDecoration(.watermark, text: "MMM", size: 80, opacity: 0.1, start: 1, allPages: true)
+        let page = try XCTUnwrap(model.entries.first).page
+        XCTAssertEqual(try darkest(page), 230, accuracy: 6)
+
+        // 저장본을 앱이 아닌 뷰어처럼 그대로 그려도, 앱에서 다시 열어도 같아야 한다.
+        let saved = try XCTUnwrap(PDFDocument(data: XCTUnwrap(model.document?.dataRepresentation())))
+        XCTAssertEqual(try darkest(XCTUnwrap(saved.page(at: 0))), 230, accuracy: 6)
+        AnnotationFactory.prepareScreenDrawing(in: saved)
+        let label = try XCTUnwrap(saved.page(at: 0)?.annotations.first as? PageLabelAnnotation)
+        XCTAssertEqual(label.contents, "MMM")
+        XCTAssertEqual(label.fontSize, 80)
+        XCTAssertEqual(label.opacity, 0.1, accuracy: 0.001)
+        XCTAssertEqual(try darkest(XCTUnwrap(saved.page(at: 0))), 230, accuracy: 6)
+        XCTAssertEqual(saved.page(at: 0)?.annotations.count, 1)
+
+        // 페이지를 복제해도 투명도가 유지된다.
+        let copied = try XCTUnwrap(page.copy() as? PDFPage)
+        let holder = PDFDocument()
+        holder.insert(copied, at: 0)
+        XCTAssertEqual(try darkest(copied), 230, accuracy: 6)
+        model.clearRecoveryAfterDiscard()
+    }
+
+    func testPageNumberIsUprightAtBottomCenterOnRotatedPages() throws {
+        var reference: Int?
+        for rotation in [0, 90, 180, 270] {
+            let document = PDFDocument()
+            let page = try blankPage()
+            page.rotation = rotation
+            page.setBounds(CGRect(x: 50, y: 100, width: 320, height: 450), for: .cropBox)
+            document.insert(page, at: 0)
+            let model = PDFEditorModel()
+            model.open(url: try write(document))
+            model.addPageDecoration(.number, text: "", size: 30, opacity: 1, start: 1_234_567, allPages: true)
+
+            let saved = try XCTUnwrap(PDFDocument(data: XCTUnwrap(model.document?.dataRepresentation())))
+            for result in [try XCTUnwrap(model.entries.first).page, try XCTUnwrap(saved.page(at: 0))] {
+                var box = (left: 1.0, right: 0.0, bottom: 1.0, top: 0.0)
+                var count = 0
+                // scan의 y는 위쪽이 0이다.
+                try scan(result) { x, y, value in
+                    guard value < 128 else { return }
+                    box = (min(box.left, x), max(box.right, x), min(box.bottom, 1 - y), max(box.top, 1 - y))
+                    count += 1
+                }
+                let size = result.displayedSize
+                XCTAssertEqual((box.left + box.right) / 2, 0.5, accuracy: 0.02, "rotation \(rotation)")
+                XCTAssertEqual((box.bottom + box.top) / 2 * size.height, 46, accuracy: 8, "rotation \(rotation)")
+                XCTAssertGreaterThan((box.right - box.left) * size.width, (box.top - box.bottom) * size.height * 3, "rotation \(rotation)")
+                if let reference { XCTAssertEqual(count, reference, accuracy: reference / 10) }
+                else { reference = count }
+            }
+            model.clearRecoveryAfterDiscard()
+        }
+    }
+
+    /// 자르거나 회전한 페이지에서 바로 그린 결과와 저장본의 위치가 같아야 한다.
+    func testStampsAndShapesKeepPositionOnCroppedRotatedPages() throws {
+        for rotation in [0, 90, 180, 270] {
+            for usesImage in [true, false] {
+                let page = try blankPage()
+                page.rotation = rotation
+                page.setBounds(CGRect(x: 50, y: 100, width: 320, height: 450), for: .cropBox)
+                let annotation = try usesImage
+                    ? AnnotationFactory.makeStamp(image: redImage(), topLeft: CGPoint(x: 80, y: 300), in: page, maxWidth: 100)
+                    : XCTUnwrap(AnnotationFactory.makeShape(.rectangle, from: CGPoint(x: 80, y: 240), to: CGPoint(x: 180, y: 300),
+                                                            color: .black, width: 2, fill: .black))
+                page.addAnnotation(annotation)
+                let document = PDFDocument()
+                document.insert(page, at: 0)
+                let saved = try XCTUnwrap(PDFDocument(data: XCTUnwrap(document.dataRepresentation())))
+                let live = try darkCenter(page)
+                let stored = try darkCenter(XCTUnwrap(saved.page(at: 0)))
+                XCTAssertEqual(live.x, stored.x, accuracy: 0.01, "rotation \(rotation)")
+                XCTAssertEqual(live.y, stored.y, accuracy: 0.01, "rotation \(rotation)")
+            }
+        }
+    }
+
+    /// 객체 스트림 안의 값을 참조하는 PDF 1.5 형식도 읽을 수 있어야 한다.
+    func testCompressionReadsObjectStreams() throws {
+        let side = 400
+        var pixels = Data(capacity: side * side * 3)
+        for y in 0..<side { for x in 0..<side { pixels.append(contentsOf: [UInt8(x * 255 / side), UInt8(y * 255 / side), 128]) } }
+        var file = Data("%PDF-1.5\n".utf8)
+        var offsets: [Int: Int] = [:]
+        func add(_ number: Int, _ dictionary: String, _ stream: Data? = nil) {
+            offsets[number] = file.count
+            file.append(Data("\(number) 0 obj\n\(dictionary)\n".utf8))
+            if let stream { file.append(Data("stream\n".utf8) + stream + Data("\nendstream\n".utf8)) }
+            file.append(Data("endobj\n".utf8))
+        }
+        add(3, "<</Type/Page/Parent 7 0 R/MediaBox[0 0 200 200]/Contents 4 0 R/Resources<</XObject<</I 5 0 R>>>>>>")
+        let content = Data("200 0 0 200 0 0 cm /I Do".utf8)
+        add(4, "<</Length \(content.count)>>", content)
+        // 너비, 색 공간, 길이가 모두 객체 스트림(2번) 안에 있다.
+        add(5, "<</Type/XObject/Subtype/Image/Width 8 0 R/Height \(side)/BitsPerComponent 8/ColorSpace 9 0 R/Length 10 0 R>>", pixels)
+        let values = ["<</Type/Catalog/Pages 7 0 R>>", "<</Type/Pages/Count 1/Kids[3 0 R]>>", "\(side)", "/DeviceRGB", "\(pixels.count)"]
+        var header = "", body = ""
+        for (index, value) in values.enumerated() {
+            header += "\(index + 6) \(body.utf8.count) "
+            body += value + " "
+        }
+        add(2, "<</Type/ObjStm/N 5/First \(header.utf8.count)/Length \((header + body).utf8.count)>>", Data((header + body).utf8))
+        let start = file.count
+        var table: [UInt8] = []
+        for number in 0...11 {
+            let entry: (Int, Int, Int)
+            if let offset = offsets[number] { entry = (1, offset, 0) }
+            else if (6...10).contains(number) { entry = (2, 2, number - 6) }
+            else if number == 11 { entry = (1, start, 0) }
+            else { entry = (0, 0, 0) }
+            table += [UInt8(entry.0), UInt8(entry.1 >> 16 & 255), UInt8(entry.1 >> 8 & 255), UInt8(entry.1 & 255), UInt8(entry.2)]
+        }
+        offsets[11] = start
+        file.append(Data("11 0 obj\n<</Type/XRef/Size 12/W[1 3 1]/Root 6 0 R/Length \(table.count)>>\nstream\n".utf8))
+        file.append(contentsOf: table)
+        file.append(Data("\nendstream\nendobj\nstartxref\n\(start)\n%%EOF\n".utf8))
+
+        let original = try XCTUnwrap(PDFDocument(data: file))
+        let compressed = PDFCompressor.compressedData(from: file, strength: .medium)
+        XCTAssertLessThan(compressed.count, file.count / 4)
+        let reopened = try XCTUnwrap(PDFDocument(data: compressed))
+        XCTAssertLessThan(try difference(XCTUnwrap(reopened.page(at: 0)), XCTUnwrap(original.page(at: 0))), 6)
+    }
+
+    func testPageLabelCanBeEditedAndUndone() throws {
+        let label = PageLabelAnnotation(text: "초안", center: CGPoint(x: 200, y: 300), color: .black, fontSize: 40, opacity: 0.3, angle: 90)
+        let before = AnnotationFactory.snapshot(of: label)
+        var after = before
+        after.contents = "최종본"
+        after.size = 60
+        after.bounds = label.bounds(for: "최종본", fontSize: 60)
+        AnnotationFactory.apply(after, to: label)
+        XCTAssertEqual(label.contents, "최종본")
+        XCTAssertEqual(label.fontSize, 60)
+        XCTAssertEqual(label.bounds.midX, 200, accuracy: 0.5)
+        XCTAssertGreaterThan(label.bounds.height, label.bounds.width)
+        AnnotationFactory.apply(before, to: label)
+        XCTAssertEqual(label.contents, "초안")
+        XCTAssertEqual(label.fontSize, 40)
+        XCTAssertEqual(label.bounds, before.bounds)
+    }
+
+    // MARK: - 메모리
+
+    /// 앱의 알림 작업이 뷰를 붙잡지 않는지 확인한다.
+    /// macOS 27.2의 PDFKit은 문서를 연 뷰의 배율을 바꾸거나 이동하면 스스로 뷰를 해제하지 않으므로, 문서 없이 검사한다.
+    func testNotificationTasksDoNotRetainView() async throws {
+        weak var model: PDFEditorModel?
+        weak var view: AnnotatingPDFView?
+        var holder: PDFEditorModel? = PDFEditorModel()
+        autoreleasepool {
+            holder?.pdfView.prepareScreenStrokes()
+            model = holder
+            view = holder?.pdfView
+        }
+        // 알림을 기다리는 작업이 모두 시작된 뒤에 놓는다.
+        try await Task.sleep(for: .milliseconds(500))
+        XCTAssertNotNil(view)
+        autoreleasepool { holder = nil }
+        for _ in 0..<30 where view != nil { try await Task.sleep(for: .milliseconds(100)) }
+        XCTAssertNil(model)
+        XCTAssertNil(view)
+    }
+
+    // MARK: - 같은 파일 / 글자 칸 실행 취소 / 썸네일
+
+    func testSameFileIsRecognizedThroughLinks() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("PDFEditorTests-\(UUID().uuidString)")
+        let manager = FileManager.default
+        try manager.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? manager.removeItem(at: folder) }
+        let file = folder.appendingPathComponent("a.pdf")
+        let other = folder.appendingPathComponent("b.pdf")
+        let link = folder.appendingPathComponent("link.pdf")
+        let hard = folder.appendingPathComponent("hard.pdf")
+        try Data("same".utf8).write(to: file)
+        try Data("same".utf8).write(to: other)
+        try manager.createSymbolicLink(at: link, withDestinationURL: file)
+        try manager.linkItem(at: file, to: hard)
+        XCTAssertTrue(file.isSameFile(as: file))
+        XCTAssertTrue(file.isSameFile(as: link))
+        XCTAssertTrue(file.isSameFile(as: hard))
+        XCTAssertFalse(file.isSameFile(as: other))
+        // 아직 없는 파일(새 이름으로 저장할 위치)도 비교할 수 있어야 한다.
+        XCTAssertFalse(file.isSameFile(as: folder.appendingPathComponent("new.pdf")))
+    }
+
+    func testOpeningSameFileTwiceKeepsOneTab() throws {
+        _ = NSApplication.shared
+        let coordinator = DocumentCoordinator()
+        func windows() -> [NSWindow] { NSApp.windows.filter { $0.delegate === coordinator && $0.isVisible } }
+        defer { windows().forEach { $0.close() } }
+        let first = PDFDocument()
+        first.insert(try blankPage(), at: 0)
+        let second = PDFDocument()
+        second.insert(try blankPage(), at: 0)
+        let firstURL = try write(first)
+        let secondURL = try write(second)
+
+        coordinator.open(firstURL, in: nil)
+        XCTAssertEqual(windows().count, 1)
+        coordinator.open(secondURL, in: nil)
+        XCTAssertEqual(windows().count, 2)
+        coordinator.open(firstURL, in: nil)
+        XCTAssertEqual(windows().count, 2)
+    }
+
+    func testUndoInTextFieldRevertsTypingOnly() throws {
+        _ = NSApplication.shared
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 300, height: 100), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        // 찾기 칸과 같은 SwiftUI TextField로 확인한다.
+        window.contentView = NSHostingView(rootView: TypingField())
+        window.orderFrontRegardless()
+        defer { window.close() }
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.2))
+        func field(in view: NSView?) -> NSTextField? {
+            guard let view else { return nil }
+            return (view as? NSTextField) ?? view.subviews.lazy.compactMap { field(in: $0) }.first
+        }
+        window.makeFirstResponder(try XCTUnwrap(field(in: window.contentView)))
+        let editor = try XCTUnwrap(TextUndo.editor(in: window))
+        editor.insertText("hello", replacementRange: editor.selectedRange())
+        XCTAssertEqual(editor.string, "hello")
+        // 한 번의 이벤트가 끝나야 실행 취소 묶음이 닫힌다.
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.1))
+        XCTAssertTrue(TextUndo.undo(in: window))
+        XCTAssertEqual(editor.string, "")
+        XCTAssertTrue(TextUndo.redo(in: window))
+        XCTAssertEqual(editor.string, "hello")
+        XCTAssertTrue(TextUndo.undo(in: window))
+        // 되돌릴 글자가 없어도 문서 편집으로 넘어가지 않는다.
+        XCTAssertTrue(TextUndo.undo(in: window))
+
+        // 글자 칸을 벗어나면 문서 편집이 취소되어야 한다.
+        window.makeFirstResponder(nil)
+        XCTAssertFalse(TextUndo.undo(in: window))
+        XCTAssertFalse(TextUndo.redo(in: window))
+    }
+
+    func testListThumbnailsAreSmallAndFollowPageChanges() throws {
+        for (rotation, size) in [(0, CGSize(width: 595, height: 842)), (90, CGSize(width: 595, height: 842)), (0, CGSize(width: 3000, height: 200))] {
+            let document = PDFDocument()
+            let page = try XCTUnwrap(ImagePageFactory.makeBlankPage(size: size))
+            page.rotation = rotation
+            document.insert(page, at: 0)
+            let entry = PageEntry(page: page)
+            let image = PageThumbnails.image(for: entry)
+            let shown = page.displayedSize
+            XCTAssertLessThanOrEqual(image.size.width, PageThumbnails.rowSize.width + 10)
+            XCTAssertLessThanOrEqual(image.size.height, PageThumbnails.rowSize.height + 10)
+            XCTAssertEqual(image.size.width > image.size.height, shown.width > shown.height)
+            let bytes = image.representations.reduce(0) { $0 + $1.pixelsWide * $1.pixelsHigh * 4 }
+            XCTAssertLessThan(bytes, 1_500_000)
+            // 같은 상태면 다시 그리지 않고, 페이지가 바뀌면 새로 그린다.
+            XCTAssertTrue(PageThumbnails.image(for: entry) === image)
+            entry.revision += 1
+            XCTAssertNil(PageThumbnails.cachedImage(for: entry))
+            XCTAssertFalse(PageThumbnails.image(for: entry) === image)
+        }
+    }
+
+    /// 목록을 좁히면 행 높이도 줄어 썸네일 사이가 벌어지지 않아야 하고, 가로로 회전해도 행 높이는 유지되어야 한다.
+    func testThumbnailRowHeightFollowsListWidth() throws {
+        _ = NSApplication.shared
+        let document = PDFDocument()
+        for (index, size) in [CGSize(width: 595, height: 842), CGSize(width: 960, height: 540)].enumerated() {
+            document.insert(try XCTUnwrap(ImagePageFactory.makeBlankPage(size: size)), at: index)
+        }
+        let model = PDFEditorModel()
+        model.open(url: try write(document))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 420, height: 600), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: ThumbnailSidebar(model: model))
+        window.orderFrontRegardless()
+        defer {
+            window.close()
+            model.clearRecoveryAfterDiscard()
+        }
+        func table(in view: NSView?) -> NSTableView? {
+            guard let view else { return nil }
+            return (view as? NSTableView) ?? view.subviews.lazy.compactMap { table(in: $0) }.first
+        }
+        func heights(width: CGFloat) throws -> [CGFloat] {
+            window.setContentSize(NSSize(width: width, height: 600))
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.5))
+            let list = try XCTUnwrap(table(in: window.contentView))
+            return (0..<list.numberOfRows).map { list.rect(ofRow: $0).height }
+        }
+        let wide = try heights(width: 420)
+        XCTAssertEqual(wide[0], wide[1], accuracy: 1)
+        let narrow = try heights(width: 120)
+        XCTAssertLessThan(narrow[0], wide[0] - 50)
+        XCTAssertLessThan(narrow[1], narrow[0] - 30)
+
+        model.rotate([model.entries[0]], left: false)
+        XCTAssertEqual(try heights(width: 120)[0], narrow[0], accuracy: 1)
+        XCTAssertEqual(try heights(width: 420)[0], wide[0], accuracy: 1)
+    }
+
+    /// 목록 높이가 창 높이와 비슷하면 스크롤 막대가 생겼다 사라지기를 반복할 수 있다.
+    /// 그때 행 높이까지 바뀌면 배치가 끝나지 않아 앱이 종료된다. 행 높이는 스크롤 막대와 무관해야 한다.
+    func testThumbnailRowHeightIgnoresScroller() throws {
+        _ = NSApplication.shared
+        let document = PDFDocument()
+        for index in 0..<4 { document.insert(try blankPage(), at: index) }
+        let model = PDFEditorModel()
+        model.open(url: try write(document))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 120, height: 900), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: ThumbnailSidebar(model: model))
+        window.orderFrontRegardless()
+        defer { window.close() }
+        func list(in view: NSView?) -> NSTableView? {
+            guard let view else { return nil }
+            return (view as? NSTableView) ?? view.subviews.lazy.compactMap { list(in: $0) }.first
+        }
+        var heights: Set<CGFloat> = []
+        var widths: Set<CGFloat> = []
+        for height in [900, 300] {
+            window.setContentSize(NSSize(width: 120, height: height))
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.4))
+            let table = try XCTUnwrap(list(in: window.contentView))
+            let scroll = try XCTUnwrap(table.enclosingScrollView)
+            // 시스템 설정과 관계없이 자리를 차지하는 스크롤 막대로 확인한다.
+            scroll.scrollerStyle = .legacy
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.4))
+            heights.insert(table.rect(ofRow: 0).height)
+            widths.insert(scroll.contentView.bounds.width)
+        }
+        XCTAssertEqual(widths.count, 2, "스크롤 막대가 있을 때와 없을 때를 모두 확인해야 한다")
+        XCTAssertEqual(heights.count, 1, "\(heights)")
+    }
+
+    // MARK: - 도우미
+
+    private func photoPage(_ type: NSBitmapImageRep.FileType, properties: [NSBitmapImageRep.PropertyKey: Any], seed: UInt32 = 1) throws -> PDFPage {
+        let width = 1800, height = 2400
+        let context = try XCTUnwrap(CGContext(
+            data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
+            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+        let pixels = try XCTUnwrap(context.data).assumingMemoryBound(to: UInt8.self)
+        var seed = seed
+        for y in 0..<height {
+            for x in 0..<width {
+                seed = seed &* 1_664_525 &+ 1_013_904_223
+                let noise = Int(seed >> 28)
+                let offset = (y * width + x) * 4
+                pixels[offset] = UInt8(x * 230 / width + noise)
+                pixels[offset + 1] = UInt8(y * 230 / height + noise)
+                pixels[offset + 2] = UInt8(120 + noise)
+            }
+        }
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("PDFEditorTests-\(UUID().uuidString)")
+        let image = NSBitmapImageRep(cgImage: try XCTUnwrap(context.makeImage()))
+        try XCTUnwrap(image.representation(using: type, properties: properties)).write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+        return try XCTUnwrap(ImagePageFactory.makePage(from: url, width: 595))
+    }
+
+    private func textPage(_ text: String) throws -> PDFPage {
+        var box = CGRect(origin: .zero, size: pageSize)
+        let data = NSMutableData()
+        let consumer = try XCTUnwrap(CGDataConsumer(data: data as CFMutableData))
+        let context = try XCTUnwrap(CGContext(consumer: consumer, mediaBox: &box, nil))
+        context.beginPDFPage(nil)
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: false)
+        (text as NSString).draw(at: CGPoint(x: 40, y: 500), withAttributes: [.font: NSFont.systemFont(ofSize: 24)])
+        NSGraphicsContext.restoreGraphicsState()
+        context.endPDFPage()
+        context.closePDF()
+        let document = try XCTUnwrap(PDFDocument(data: data as Data))
+        return try XCTUnwrap(document.page(at: 0)?.copy() as? PDFPage)
+    }
+
+    /// 두 페이지의 픽셀 차이 평균(0~255).
+    private func difference(_ first: PDFPage, _ second: PDFPage) throws -> Double {
+        var values: [Int] = []
+        try scan(first) { _, _, value in values.append(value) }
+        var total = 0, index = 0
+        try scan(second) { _, _, value in
+            total += abs(values[index] - value)
+            index += 1
+        }
+        return Double(total) / Double(max(index, 1))
+    }
+
+    private func blankPage() throws -> PDFPage {
+        try XCTUnwrap(ImagePageFactory.makeBlankPage(size: pageSize))
+    }
+
+    /// 자른 영역 안에서 한쪽으로 치우친 사각형이 있는 페이지. 방향이 틀리면 중심이 달라진다.
+    private func markedPage() throws -> PDFPage {
+        var box = CGRect(origin: .zero, size: pageSize)
+        let data = NSMutableData()
+        let consumer = try XCTUnwrap(CGDataConsumer(data: data as CFMutableData))
+        let context = try XCTUnwrap(CGContext(consumer: consumer, mediaBox: &box, nil))
+        context.beginPDFPage(nil)
+        context.fill(CGRect(x: 120, y: 500, width: 120, height: 40))
+        context.endPDFPage()
+        context.closePDF()
+        let document = try XCTUnwrap(PDFDocument(data: data as Data))
+        return try XCTUnwrap(document.page(at: 0)?.copy() as? PDFPage)
+    }
+
+    private func shape(_ kind: DrawnShape) throws -> PDFAnnotation {
+        try XCTUnwrap(AnnotationFactory.makeShape(
+            kind, from: CGPoint(x: 100, y: 200), to: CGPoint(x: 300, y: 400), color: .blue, width: 4, fill: .red))
+    }
+
+    private func redImage() -> NSImage {
+        NSImage(size: CGSize(width: 100, height: 60), flipped: false) { rect in
+            NSColor.red.setFill()
+            rect.fill()
+            return true
+        }
+    }
+
+    private func formDocument() throws -> PDFDocument {
+        let page = try blankPage()
+        let text = PDFAnnotation(bounds: CGRect(x: 50, y: 500, width: 200, height: 30), forType: .widget, withProperties: nil)
+        text.widgetFieldType = .text
+        text.fieldName = "text"
+        page.addAnnotation(text)
+        let check = PDFAnnotation(bounds: CGRect(x: 50, y: 400, width: 30, height: 30), forType: .widget, withProperties: nil)
+        check.widgetFieldType = .button
+        check.widgetControlType = .checkBoxControl
+        check.fieldName = "check"
+        check.buttonWidgetStateString = "Yes"
+        page.addAnnotation(check)
+        let document = PDFDocument()
+        document.insert(page, at: 0)
+        return document
+    }
+
+    private func write(_ document: PDFDocument, raw: Data? = nil) throws -> URL {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("PDFEditorTests-\(UUID().uuidString).pdf")
+        try XCTUnwrap(raw ?? document.dataRepresentation()).write(to: url)
+        addTeardownBlock { try? FileManager.default.removeItem(at: url) }
+        return url
+    }
+
+    /// 보이는 방향 그대로 그린 페이지의 각 픽셀에서 가장 어두운 채널 값을 넘긴다. 좌표는 0~1이다.
+    private func scan(_ page: PDFPage, _ visit: (Double, Double, Int) -> Void) throws {
+        let box = page.bounds(for: .cropBox)
+        let size = page.rotation % 180 == 0 ? box.size : CGSize(width: box.height, height: box.width)
+        let width = Int(size.width.rounded()), height = Int(size.height.rounded())
+        let context = try XCTUnwrap(CGContext(
+            data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
+            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        context.setFillColor(CGColor(gray: 1, alpha: 1))
+        context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        AnnotationFactory.withScreenDrawingVisible(on: page) { page.draw(with: .cropBox, to: context) }
+        let pixels = try XCTUnwrap(context.data).assumingMemoryBound(to: UInt8.self)
+        for y in 0..<height {
+            for x in 0..<width {
+                let offset = (y * width + x) * 4
+                let value = min(pixels[offset], pixels[offset + 1], pixels[offset + 2])
+                visit(Double(x) / Double(width), Double(y) / Double(height), Int(value))
+            }
+        }
+    }
+
+    private func darkPixels(_ page: PDFPage) throws -> Int {
+        var count = 0
+        try scan(page) { _, _, value in if value < 200 { count += 1 } }
+        return count
+    }
+
+    private func darkest(_ page: PDFPage) throws -> Int {
+        var result = 255
+        try scan(page) { _, _, value in result = min(result, value) }
+        return result
+    }
+
+    private func darkCenter(_ page: PDFPage) throws -> CGPoint {
+        var x = 0.0, y = 0.0, count = 0.0
+        try scan(page) { px, py, value in
+            if value < 128 {
+                x += px
+                y += py
+                count += 1
+            }
+        }
+        XCTAssertGreaterThan(count, 0)
+        return CGPoint(x: x / max(count, 1), y: y / max(count, 1))
+    }
+}
+
+private struct TypingField: View {
+    @State private var text = ""
+
+    var body: some View {
+        TextField("찾기", text: $text)
+    }
+}

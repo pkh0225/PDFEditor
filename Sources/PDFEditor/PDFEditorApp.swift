@@ -43,6 +43,9 @@ private final class DocumentWindowController: NSWindowController {
         }
         model.onNewRequested = { [weak delegate, weak window] in delegate?.newDocument(in: window) }
         model.onOpenRequested = { [weak delegate, weak window] url in delegate?.open(url, in: window) }
+        model.isOpenInAnotherTab = { [weak delegate, weak window] url in
+            delegate?.controller(for: url, excluding: window) != nil
+        }
     }
 
     required init?(coder: NSCoder) { nil }
@@ -52,6 +55,44 @@ private final class DocumentWindowController: NSWindowController {
 private final class MenuAction: NSObject {
     let run: @MainActor () -> Void
     init(_ run: @escaping @MainActor () -> Void) { self.run = run }
+}
+
+/// 글자를 입력하는 칸에 커서가 있을 때의 실행 취소. 문서 편집 대신 입력한 글자를 되돌린다.
+@MainActor
+enum TextUndo {
+    /// 지금 글자를 입력 중인 편집기. 없으면 nil.
+    static func editor(in window: NSWindow?) -> NSTextView? {
+        guard let editor = window?.firstResponder as? NSTextView, editor.isEditable else { return nil }
+        return editor
+    }
+
+    /// 글자 칸이 처리했으면 true. 되돌릴 글자가 없어도 문서 편집이 취소되지 않도록 true를 돌려준다.
+    static func undo(in window: NSWindow?) -> Bool {
+        guard let editor = editor(in: window) else { return false }
+        editor.breakUndoCoalescing()
+        if let manager = editor.undoManager, manager.canUndo { manager.undo() }
+        return true
+    }
+
+    static func redo(in window: NSWindow?) -> Bool {
+        guard let editor = editor(in: window) else { return false }
+        if let manager = editor.undoManager, manager.canRedo { manager.redo() }
+        return true
+    }
+}
+
+extension URL {
+    /// 경로 표기가 달라도(심볼릭 링크, 대소문자, 하드 링크) 같은 파일인지 확인한다.
+    func isSameFile(as other: URL) -> Bool {
+        guard isFileURL, other.isFileURL else { return false }
+        // URL에 남아 있는 예전 파일 정보를 쓰지 않도록 새로 만든다.
+        let first = URL(fileURLWithPath: path).resolvingSymlinksInPath()
+        let second = URL(fileURLWithPath: other.path).resolvingSymlinksInPath()
+        if first.path == second.path { return true }
+        guard let firstID = try? first.resourceValues(forKeys: [.fileResourceIdentifierKey]).fileResourceIdentifier,
+              let secondID = try? second.resourceValues(forKeys: [.fileResourceIdentifierKey]).fileResourceIdentifier else { return false }
+        return firstID.isEqual(secondID)
+    }
 }
 
 @MainActor
@@ -130,8 +171,22 @@ final class DocumentCoordinator: NSObject, NSApplicationDelegate, NSWindowDelega
         if controller.model.document != nil { show(controller, in: anchor) }
     }
 
-    /// 파일에서 PDF를 읽어 현재 편집 모델에 연다.
+    /// 지정한 파일을 이미 열어 둔 문서 창. `excluding` 창은 빼고 찾는다.
+    fileprivate func controller(for url: URL, excluding window: NSWindow? = nil) -> DocumentWindowController? {
+        controllers.first { controller in
+            guard let opened = controller.model.fileURL, controller.window !== window else { return false }
+            return opened.isSameFile(as: url)
+        }
+    }
+
+    /// 파일에서 PDF를 읽어 현재 편집 모델에 연다. 이미 열려 있으면 그 탭을 앞으로 가져온다.
     func open(_ url: URL, in anchor: NSWindow?) {
+        // 같은 파일을 두 탭에서 편집하면 나중에 저장한 쪽이 먼저 저장한 내용을 덮어쓴다.
+        if let window = controller(for: url)?.window {
+            if window.isMiniaturized { window.deminiaturize(nil) }
+            window.makeKeyAndOrderFront(nil)
+            return
+        }
         if let existing = controllers.first(where: { $0.window === anchor }), existing.model.document == nil {
             existing.model.open(url: url)
             existing.window?.makeKeyAndOrderFront(nil)
@@ -181,8 +236,12 @@ final class DocumentCoordinator: NSObject, NSApplicationDelegate, NSWindowDelega
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         switch menuItem.title {
         case "저장": return active?.model.canSave == true
-        case "실행 취소": return active?.model.canUndo == true
-        case "다시 실행": return active?.model.canRedo == true
+        case "실행 취소":
+            if let editor = TextUndo.editor(in: NSApp.keyWindow) { return editor.undoManager?.canUndo == true }
+            return active?.model.canUndo == true
+        case "다시 실행":
+            if let editor = TextUndo.editor(in: NSApp.keyWindow) { return editor.undoManager?.canRedo == true }
+            return active?.model.canRedo == true
         case "새 이름으로 저장…", "페이지를 이미지로 저장…", "선택한 페이지를 PDF로 저장…",
              "PDF 자동 분할…", "용량 줄여 저장…", "인쇄…", "찾기…", "다음 찾기", "이전 찾기":
             return active?.model.document != nil
@@ -229,8 +288,12 @@ final class DocumentCoordinator: NSObject, NSApplicationDelegate, NSWindowDelega
         file.addItem(item("용량 줄여 저장…") { [weak self] in self?.active?.model.saveCompressed() })
         file.addItem(item("인쇄…", key: "p") { [weak self] in self?.active?.model.printDocument() })
         let edit = menu("편집")
-        edit.addItem(item("실행 취소", key: "z") { [weak self] in self?.active?.model.undo() })
-        edit.addItem(item("다시 실행", key: "z", modifiers: [.command, .shift]) { [weak self] in self?.active?.model.redo() })
+        edit.addItem(item("실행 취소", key: "z") { [weak self] in
+            if !TextUndo.undo(in: NSApp.keyWindow) { self?.active?.model.undo() }
+        })
+        edit.addItem(item("다시 실행", key: "z", modifiers: [.command, .shift]) { [weak self] in
+            if !TextUndo.redo(in: NSApp.keyWindow) { self?.active?.model.redo() }
+        })
         edit.addItem(.separator())
         for (title, selector, key) in [("오려두기", "cut:", "x"), ("복사", "copy:", "c"), ("붙여넣기", "paste:", "v"), ("전체 선택", "selectAll:", "a")] {
             let item = NSMenuItem(title: title, action: NSSelectorFromString(selector), keyEquivalent: key)

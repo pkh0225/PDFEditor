@@ -9,27 +9,32 @@ struct ThumbnailSidebar: View {
     let model: PDFEditorModel
 
     var body: some View {
-        ScrollViewReader { proxy in
-            List(selection: Binding(
-                get: { model.selectedIDs },
-                set: { model.userSelected($0) }
-            )) {
-                ForEach(Array(model.entries.enumerated()), id: \.element.id) { index, entry in
-                    ThumbnailRow(entry: entry, number: index + 1,
-                                 isCurrent: model.selectedID == entry.id,
-                                 isSelected: model.selectedIDs.contains(entry.id))
-                        .tag(entry.id)
-                        .featureTooltip("\(index + 1)페이지\n클릭해서 이동합니다. ⌘클릭으로 추가 선택, ⇧클릭으로 범위 선택, 우클릭으로 편집 메뉴를 엽니다.")
-                        .contextMenu { contextMenu(for: entry, index: index) }
+        // 행 높이는 목록 바깥 너비로 정한다. 행 자신의 너비로 정하면 스크롤 막대가 생기고 사라질 때마다
+        // 높이가 바뀌어 배치가 끝없이 반복되고, AppKit이 예외를 던져 앱이 종료된다.
+        GeometryReader { geometry in
+            ScrollViewReader { proxy in
+                List(selection: Binding(
+                    get: { model.selectedIDs },
+                    set: { model.userSelected($0) }
+                )) {
+                    ForEach(Array(model.entries.enumerated()), id: \.element.id) { index, entry in
+                        ThumbnailRow(entry: entry, number: index + 1,
+                                     isCurrent: model.selectedID == entry.id,
+                                     isSelected: model.selectedIDs.contains(entry.id),
+                                     height: PageThumbnails.rowHeight(for: entry, listWidth: geometry.size.width))
+                            .tag(entry.id)
+                            .featureTooltip("\(index + 1)페이지\n클릭해서 이동합니다. ⌘클릭으로 추가 선택, ⇧클릭으로 범위 선택, 우클릭으로 편집 메뉴를 엽니다.")
+                            .contextMenu { contextMenu(for: entry, index: index) }
+                    }
+                    .onMove { model.move(fromOffsets: $0, toOffset: $1) }
                 }
-                .onMove { model.move(fromOffsets: $0, toOffset: $1) }
-            }
-            .listStyle(.sidebar)
-            // 썸네일 목록에서 Delete 키: 선택된 페이지 삭제 (확인창 표시)
-            .onDeleteCommand { model.deleteSelectedPage() }
-            .onChange(of: model.selectedID) { _, newValue in
-                if let newValue {
-                    proxy.scrollTo(newValue)
+                .listStyle(.sidebar)
+                // 썸네일 목록에서 Delete 키: 선택된 페이지 삭제 (확인창 표시)
+                .onDeleteCommand { model.deleteSelectedPage() }
+                .onChange(of: model.selectedID) { _, newValue in
+                    if let newValue {
+                        proxy.scrollTo(newValue)
+                    }
                 }
             }
         }
@@ -138,34 +143,15 @@ private struct ThumbnailRow: View {
     let number: Int
     let isCurrent: Bool
     let isSelected: Bool
+    let height: CGFloat
 
     @State private var image: NSImage?
 
     var body: some View {
-        // 회전으로 그림 비율이 바뀌어도 목록 행의 높이는 유지한다.
         VStack(spacing: 4) {
-            GeometryReader { geometry in
-                let box = entry.page.bounds(for: .cropBox).size
-                let pageSize = entry.page.rotation % 180 == 0 ? box : CGSize(width: box.height, height: box.width)
-                let scale = min(max(geometry.size.width - 6, 1) / max(pageSize.width, 1),
-                                max(geometry.size.height - 6, 1) / max(pageSize.height, 1))
-                let size = CGSize(width: max(pageSize.width, 1) * scale, height: max(pageSize.height, 1) * scale)
-                ZStack {
-                    Rectangle().fill(.white)
-                    if let image {
-                        Image(nsImage: image).resizable().scaledToFit()
-                    }
-                }
-                .frame(width: size.width, height: size.height)
-                .overlay {
-                    Rectangle().strokeBorder(isCurrent ? Color.accentColor : isSelected ? Color.accentColor.opacity(0.65) : .clear,
-                                             lineWidth: isCurrent ? 3 : 2)
-                }
-                .shadow(color: .black.opacity(0.35), radius: 2, y: 1)
-                .position(x: geometry.size.width / 2, y: geometry.size.height / 2)
-            }
-            .frame(height: 180)
-            .frame(maxWidth: .infinity)
+            thumbnail
+                .frame(height: height)
+                .frame(maxWidth: .infinity)
 
             Text("\(number)")
                 .font(.caption)
@@ -185,32 +171,99 @@ private struct ThumbnailRow: View {
             guard !Task.isCancelled else { return }
             image = PageThumbnails.image(for: entry)
         }
+        // 화면 밖으로 나간 행은 이미지를 놓아 준다. 다시 보이면 위 작업이 새로 채운다.
+        .onDisappear { image = nil }
+    }
+
+    /// 행 안에 비율을 유지해 가운데로 맞춘 페이지 그림
+    private var thumbnail: some View {
+        GeometryReader { geometry in
+            let pageSize = entry.page.displayedSize
+            let scale = min(max(geometry.size.width - 6, 1) / max(pageSize.width, 1),
+                            max(geometry.size.height - 6, 1) / max(pageSize.height, 1))
+            let size = CGSize(width: max(pageSize.width, 1) * scale, height: max(pageSize.height, 1) * scale)
+            ZStack {
+                Rectangle().fill(.white)
+                if let image = image ?? PageThumbnails.cachedImage(for: entry) {
+                    Image(nsImage: image).resizable().scaledToFit()
+                }
+            }
+            .frame(width: size.width, height: size.height)
+            .overlay {
+                Rectangle().strokeBorder(isCurrent ? Color.accentColor : isSelected ? Color.accentColor.opacity(0.65) : .clear,
+                                         lineWidth: isCurrent ? 3 : 2)
+            }
+            .shadow(color: .black.opacity(0.35), radius: 2, y: 1)
+            .position(x: geometry.size.width / 2, y: geometry.size.height / 2)
+        }
     }
 }
 
 /// 왼쪽 목록과 페이지 선택 창이 같이 쓰는 썸네일.
 enum PageThumbnails {
-    static func image(for page: PDFPage) -> NSImage {
-        var size = page.bounds(for: .cropBox).size
-        if page.rotation % 180 != 0 {
-            size = CGSize(width: size.height, height: size.width)
+    /// 왼쪽 목록에서 썸네일이 차지할 수 있는 가장 큰 영역. (목록 최대 너비 × 행 높이)
+    static let rowSize = CGSize(width: 420, height: 180)
+    /// 목록 너비에서 그림이 쓸 수 없는 좌우 여백. 스크롤 막대가 보이는지와 관계없이 같은 값을 써야 한다.
+    private static let rowMargin: CGFloat = 47
+
+    /// 목록이 좁으면 행 높이도 그림에 맞춰 줄인다. 가로로 회전해도 처음 높이보다 줄이지 않아 목록이 출렁이지 않는다.
+    @MainActor
+    static func rowHeight(for entry: PageEntry, listWidth: CGFloat) -> CGFloat {
+        let ratio = min(entry.page.displayedAspectRatio, entry.initialAspectRatio)
+        return min(max((max(listWidth - rowMargin, 1) / ratio).rounded(), 24), rowSize.height)
+    }
+
+    /// 그려 둔 썸네일과 그때의 페이지 상태
+    private final class Cached {
+        let image: NSImage
+        let revision: Int
+
+        init(image: NSImage, revision: Int) {
+            self.image = image
+            self.revision = revision
         }
-        // 목록을 가장 넓혔을 때(420)도 레티나 화면에서 흐려지지 않을 크기
-        let targetWidth: CGFloat = 840
-        let scale = targetWidth / max(size.width, 1)
-        let thumbSize = CGSize(width: targetWidth, height: max((size.height * scale).rounded(), 1))
+    }
+
+    /// 페이지가 많아도 메모리를 정해진 만큼만 쓰고, 넘치면 버렸다가 필요할 때 다시 그린다.
+    /// 삭제한 페이지나 닫은 문서를 붙잡지 않도록 페이지 대신 식별자를 key로 쓴다.
+    @MainActor
+    private static let cache: NSCache<NSUUID, Cached> = {
+        let cache = NSCache<NSUUID, Cached>()
+        cache.totalCostLimit = 128 * 1024 * 1024
+        return cache
+    }()
+
+    /// 자르기 창처럼 크게 보여 줄 미리보기
+    static func image(for page: PDFPage) -> NSImage {
+        image(for: page, fitting: CGSize(width: 840, height: CGFloat.greatestFiniteMagnitude))
+    }
+
+    /// 목록과 선택 창에 쓰는 작은 썸네일. PDFKit이 레티나 화면에 맞춰 두 배 픽셀로 그린다.
+    static func smallImage(for page: PDFPage) -> NSImage {
+        image(for: page, fitting: rowSize)
+    }
+
+    private static func image(for page: PDFPage, fitting box: CGSize) -> NSImage {
+        let size = page.displayedSize
+        let scale = min(box.width / max(size.width, 1), box.height / max(size.height, 1))
+        let thumbSize = CGSize(width: max((size.width * scale).rounded(), 1), height: max((size.height * scale).rounded(), 1))
         return page.thumbnail(of: thumbSize, for: .cropBox)
+    }
+
+    /// 이미 그려 둔 썸네일. 없거나 페이지가 바뀌었으면 nil.
+    @MainActor
+    static func cachedImage(for entry: PageEntry) -> NSImage? {
+        guard let cached = cache.object(forKey: entry.id as NSUUID), cached.revision == entry.revision else { return nil }
+        return cached.image
     }
 
     /// 왼쪽 목록에 이미 있는 이미지를 우선 쓰고, 아직 없으면 같은 방식으로 만든다.
     @MainActor
     static func image(for entry: PageEntry) -> NSImage {
-        if entry.thumbnailRevision == entry.revision, let thumbnail = entry.thumbnail {
-            return thumbnail
-        }
-        let rendered = image(for: entry.page)
-        entry.thumbnail = rendered
-        entry.thumbnailRevision = entry.revision
+        if let image = cachedImage(for: entry) { return image }
+        let rendered = smallImage(for: entry.page)
+        let bytes = rendered.representations.reduce(0) { $0 + $1.pixelsWide * $1.pixelsHigh * 4 }
+        cache.setObject(Cached(image: rendered, revision: entry.revision), forKey: entry.id as NSUUID, cost: bytes)
         return rendered
     }
 }

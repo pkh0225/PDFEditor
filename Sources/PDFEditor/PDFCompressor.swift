@@ -1,5 +1,4 @@
 import PDFKit
-import Quartz
 
 /// 저장할 때 줄일 강도. 숫자가 클수록 파일은 작아지고 사진·스캔은 흐려진다.
 enum CompressionStrength: Int, CaseIterable {
@@ -34,30 +33,23 @@ enum CompressionStrength: Int, CaseIterable {
 }
 
 /// PDF 안의 이미지를 다시 압축해 용량을 줄인다. 글자는 그대로 남아 검색·복사가 된다.
+/// macOS의 Quartz 필터는 최신 버전에서 효과가 없어 이미지를 직접 다시 압축한다.
 enum PDFCompressor {
-    /// 줄인 PDF 데이터. 만들지 못하면 nil.
-    static func compressedData(of document: PDFDocument, strength: CompressionStrength) -> Data? {
+    /// 줄인 PDF 데이터. 줄일 이미지가 없거나 안전하게 바꿀 수 없으면 받은 데이터를 그대로 돌려준다.
+    /// `progress`에는 전체 진행률(0~1)을 알린다.
+    static func compressedData(from data: Data, strength: CompressionStrength, progress: (Double) -> Void = { _ in }) -> Data {
+        guard let original = PDFDocument(data: data), let recompressor = PDFImageRecompressor(data: data) else { return data }
         let settings = strength.settings
-        let properties: [String: Any] = [
-            "FilterType": 1,
-            "Name": "PDFEditor 용량 줄이기",
-            "Domains": ["Applications": true],
-            "FilterData": [
-                "ColorSettings": [
-                    "ImageSettings": [
-                        "Compression Quality": settings.quality,
-                        "ImageCompression": "ImageJPEGCompress",
-                        "ImageScaleSettings": [
-                            "ImageResolution": settings.resolution,
-                            "ImageScaleInterpolate": true,
-                            "ImageSizeMax": settings.maxSide,
-                            "ImageSizeMin": 0,
-                        ],
-                    ],
-                ],
-            ],
-        ]
-        guard let filter = QuartzFilter(properties: properties) else { return nil }
-        return document.dataRepresentation(options: ["QuartzFilter": filter])
+        // 이미지가 가장 큰 페이지를 가득 채운다고 보고, 목표 해상도에 필요한 만큼만 남긴다.
+        let longest = (0..<original.pageCount).compactMap { original.page(at: $0)?.bounds(for: .mediaBox) }
+            .map { max($0.width, $0.height) }.max() ?? 842
+        let side = min(settings.maxSide, max(Int(longest / 72 * CGFloat(settings.resolution)), 1))
+        // 이미지 처리가 거의 전부이고, 남은 5%는 새 파일을 만들고 확인하는 몫이다.
+        guard let reduced = recompressor.recompressed(quality: settings.quality, maximumSide: side, progress: { progress($0 * 0.95) }),
+              reduced.count < data.count,
+              // 새로 만든 파일이 온전히 열리는지 확인한 뒤에만 쓴다.
+              let checked = PDFDocument(data: reduced), checked.pageCount == original.pageCount,
+              (0..<checked.pageCount).allSatisfy({ checked.page(at: $0) != nil }) else { return data }
+        return reduced
     }
 }

@@ -75,15 +75,7 @@ struct CropPageSheet: View {
     /// 화면의 위쪽 기준 좌표를 회전 전 PDF 좌표로 바꾼다.
     private func pageRect() -> CGRect {
         func convert(_ point: CGPoint) -> CGPoint {
-            let u = point.x, v = 1 - point.y
-            let p: CGPoint
-            switch (entry.page.rotation % 360 + 360) % 360 {
-            case 90: p = CGPoint(x: 1 - v, y: u)
-            case 180: p = CGPoint(x: 1 - u, y: 1 - v)
-            case 270: p = CGPoint(x: v, y: 1 - u)
-            default: p = CGPoint(x: u, y: v)
-            }
-            return CGPoint(x: crop.minX + p.x * crop.width, y: crop.minY + p.y * crop.height)
+            entry.page.pagePoint(displayedUnit: CGPoint(x: point.x, y: 1 - point.y))
         }
         let a = convert(CGPoint(x: selection.minX, y: selection.minY))
         let b = convert(CGPoint(x: selection.maxX, y: selection.maxY))

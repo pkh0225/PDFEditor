@@ -69,6 +69,12 @@ struct DetailToolbar: View {
         }
         // 입력값 대신 실제 현재 페이지로 되돌려 표시
         pageText = model.selectedIndex.map { String($0 + 1) } ?? ""
+        finishTyping()
+    }
+
+    /// 입력이 끝나면 칸에서 커서를 빼, 이어서 누른 ⌘Z가 문서 편집을 취소하게 한다.
+    private func finishTyping() {
+        model.pdfView.window?.makeFirstResponder(nil)
     }
 
     // MARK: - 확대/축소
@@ -94,6 +100,7 @@ struct DetailToolbar: View {
             model.setZoomPercent(percent)
         }
         zoomText = "\(model.zoomPercent)%"
+        finishTyping()
     }
 
     // MARK: - 보기 / 회전
