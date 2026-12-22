@@ -25,10 +25,13 @@ struct ThumbnailSidebar: View {
                             .tag(entry.id)
                             .featureTooltip("\(index + 1)페이지\n클릭해서 이동합니다. ⌘클릭으로 추가 선택, ⇧클릭으로 범위 선택, 우클릭으로 편집 메뉴를 엽니다.")
                             .contextMenu { contextMenu(for: entry, index: index) }
+                            .itemProvider { PageTransfer.provider(for: entry, in: model) }
                     }
                     .onMove { model.move(fromOffsets: $0, toOffset: $1) }
+                    .onInsert(of: [PageTransfer.type]) { drop($1, at: $0) }
                 }
                 .listStyle(.sidebar)
+                .background(PageDragSource())
                 // 썸네일 목록에서 Delete 키: 선택된 페이지 삭제 (확인창 표시)
                 .onDeleteCommand { model.deleteSelectedPage() }
                 .onChange(of: model.selectedID) { _, newValue in
@@ -37,6 +40,16 @@ struct ThumbnailSidebar: View {
                     }
                 }
             }
+        }
+    }
+
+    /// 다른 문서에서 끌어온 페이지를 넣는다. ⇧를 누른 채 놓으면 옮긴다.
+    /// ⌘를 누르면 AppKit이 드래그를 좁혀 SwiftUI 목록에 놓을 수 없으므로 쓰지 않는다.
+    private func drop(_ providers: [NSItemProvider], at index: Int) {
+        let moving = NSEvent.modifierFlags.contains(.shift)
+        Task { [weak model] in
+            let references = await PageTransfer.references(from: providers)
+            model?.dropPages(references, at: index, moving: moving)
         }
     }
 
@@ -124,6 +137,26 @@ struct ThumbnailSidebar: View {
         }
         .disabled(!model.canMove(targets, .last))
         .help("선택한 페이지를 문서 맨 뒤로 옮깁니다.")
+
+        Divider()
+
+        let destinations = model.transferDestinations
+        Menu {
+            ForEach(destinations, id: \.id) { other in
+                Button(other.title) { model.send(targets, to: other, moving: false) }
+            }
+        } label: {
+            Label("다른 문서로 복사", systemImage: "doc.on.doc")
+        }
+        .disabled(destinations.isEmpty)
+        Menu {
+            ForEach(destinations, id: \.id) { other in
+                Button(other.title) { model.send(targets, to: other, moving: true) }
+            }
+        } label: {
+            Label("다른 문서로 이동", systemImage: "arrow.right.doc.on.clipboard")
+        }
+        .disabled(destinations.isEmpty || targets.count >= model.entries.count)
 
         Divider()
 

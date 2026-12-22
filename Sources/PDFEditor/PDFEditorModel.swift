@@ -94,6 +94,12 @@ final class PDFEditorModel {
     private var recoveryID = UUID()
     var onOpenRequested: ((URL) -> Void)?
     var onNewRequested: (() -> Void)?
+    /// 이 문서의 탭을 앞으로 가져온다.
+    var onShowRequested: (() -> Void)?
+    /// 열려 있는 문서 목록. 다른 문서로 페이지를 보낼 때 쓴다.
+    @ObservationIgnored weak var openDocuments: OpenDocuments?
+    /// 페이지를 끌 때 어느 문서의 페이지인지 구분하는 식별자다.
+    let id = UUID()
     /// 지정한 파일이 다른 탭이나 창에 열려 있는지 확인한다.
     var isOpenInAnotherTab: ((URL) -> Bool)?
 
@@ -822,9 +828,16 @@ final class PDFEditorModel {
             confirmed = confirmDelete(count: indexed.count)
         }
         guard confirmed else { return }
+        removePages(ids)
+    }
+
+    /// 확인 없이 페이지를 지운다. 한 번의 실행 취소로 모두 되돌아온다.
+    private func removePages(_ ids: Set<PageEntry.ID>) {
         // 뒤에서부터 지워야 앞 페이지의 번호가 밀리지 않는다.
-        let edits = indexed.reversed().map { PageEdit.remove(entries: [$0.element], at: $0.offset) }
-        perform(edits.count == 1 ? edits[0] : .batch(edits))
+        let edits = entries.enumerated().reversed().filter { ids.contains($0.element.id) }
+            .map { PageEdit.remove(entries: [$0.element], at: $0.offset) }
+        guard let first = edits.first else { return }
+        perform(edits.count == 1 ? first : .batch(edits))
         if let selectedID { selectedIDs = [selectedID] }
     }
 
@@ -942,6 +955,66 @@ final class PDFEditorModel {
         guard copies.count == picked.count else { return }
         perform(.insert(entries: copies, at: last + 1))
         selectedIDs = Set(copies.map(\.id))
+    }
+
+    // MARK: - 다른 문서와 페이지 주고받기
+
+    /// 페이지를 보낼 수 있는 다른 문서들
+    var transferDestinations: [PDFEditorModel] {
+        openDocuments?.models.filter { $0 !== self && $0.document != nil } ?? []
+    }
+
+    /// 끌어다 놓은 페이지를 `index` 자리에 넣는다.
+    func dropPages(_ references: [PageReference], at index: Int, moving: Bool) {
+        guard let documentID = references.first?.document else { return }
+        let ids = Set(references.filter { $0.document == documentID }.map(\.page))
+        // 같은 문서 안에서 놓았으면 순서만 바꾼다.
+        if documentID == id {
+            move(fromOffsets: IndexSet(entries.indices.filter { ids.contains(entries[$0].id) }), toOffset: min(index, entries.count))
+            return
+        }
+        guard let source = transferDestinations.first(where: { $0.id == documentID }) else { return }
+        receive(source.entries.filter { ids.contains($0.id) }, from: source, at: index, moving: moving)
+    }
+
+    /// 고른 페이지를 다른 문서의 맨 뒤에 넣고 그 문서를 보여 준다.
+    func send(_ targets: [PageEntry], to destination: PDFEditorModel, moving: Bool) {
+        if destination.receive(targets, from: self, at: destination.entries.count, moving: moving) {
+            destination.onShowRequested?()
+        }
+    }
+
+    /// 다른 문서의 페이지를 주석과 함께 복사해 넣는다. `moving`이면 원래 문서에서는 지운다.
+    /// 실행 취소 기록은 문서마다 따로 남는다.
+    @discardableResult
+    private func receive(_ targets: [PageEntry], from source: PDFEditorModel, at index: Int, moving: Bool) -> Bool {
+        guard document != nil, let sourceDocument = source.document, !targets.isEmpty, requirePageEditing() else { return false }
+        // 제한된 문서의 페이지를 옮기면 제한이 풀린 사본이 생긴다.
+        guard source.targetProtection?.needsOwnerPassword != true else {
+            showError("“\(source.title)”은(는) 작성자가 편집을 제한해 다른 문서로 페이지를 보낼 수 없습니다.\n파일 메뉴의 “암호 설정…”에서 소유자 암호를 입력하면 보낼 수 있습니다.")
+            return false
+        }
+        guard !moving || targets.count < source.entries.count else {
+            showError("문서의 모든 페이지를 옮길 수는 없습니다. 한 페이지 이상 남기거나 복사하세요.")
+            return false
+        }
+        if source.targetProtection?.openPassword != nil, targetProtection?.openPassword == nil,
+           !PasswordPrompt.confirmUnprotectedPages() { return false }
+
+        source.commitFormEditing()
+        let copies = AnnotationFactory.withScreenDrawingVisible(in: sourceDocument) {
+            targets.compactMap { ($0.page.copy() as? PDFPage).map(PageEntry.init) }
+        }
+        source.pdfView.prepareScreenStrokes()
+        guard copies.count == targets.count else {
+            showError("페이지를 복사하지 못했습니다.")
+            return false
+        }
+        perform(.insert(entries: copies, at: min(max(index, 0), entries.count)))
+        pdfView.prepareScreenStrokes()
+        selectedIDs = Set(copies.map(\.id))
+        if moving { source.removePages(Set(targets.map(\.id))) }
+        return true
     }
 
     /// PDF 파일을 읽어 문서로 돌려준다. 열 수 없으면 nil. 암호가 걸려 있으면 잠긴 채로 돌려준다.

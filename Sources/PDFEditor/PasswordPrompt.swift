@@ -108,6 +108,11 @@ enum PasswordPrompt {
                 message: "암호로 보호된 문서지만, 저장한 JPG 파일은 누구나 열 수 있습니다.", button: "계속")
     }
 
+    static func confirmUnprotectedPages() -> Bool {
+        confirm(title: "암호가 없는 문서로 페이지를 보냅니다",
+                message: "암호로 보호된 문서의 페이지지만, 받는 문서에는 암호가 없어 저장하면 누구나 볼 수 있습니다.", button: "계속")
+    }
+
     private static func confirm(title: String, message: String, button: String) -> Bool {
         let alert = NSAlert()
         alert.alertStyle = .warning

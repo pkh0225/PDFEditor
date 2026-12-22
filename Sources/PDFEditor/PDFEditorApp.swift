@@ -99,7 +99,10 @@ extension URL {
 /// 문서 창과 탭의 생성, 전환, 종료를 관리한다.
 final class DocumentCoordinator: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemValidation, NSMenuDelegate {
     /// 열려 있는 문서 창의 관리 객체 목록이다.
-    private var controllers: [DocumentWindowController] = []
+    private var controllers: [DocumentWindowController] = [] {
+        didSet { openDocuments.models = controllers.map(\.model) }
+    }
+    private let openDocuments = OpenDocuments()
     /// 문서 창을 한 번이라도 띄웠는가.
     private var hasShownDocument = false
     private var aboutWindow: NSWindow?
@@ -139,6 +142,11 @@ final class DocumentCoordinator: NSObject, NSApplicationDelegate, NSWindowDelega
 
     private func show(_ controller: DocumentWindowController, in anchor: NSWindow?) {
         guard let window = controller.window else { return }
+        controller.model.openDocuments = openDocuments
+        controller.model.onShowRequested = { [weak window] in
+            if window?.isMiniaturized == true { window?.deminiaturize(nil) }
+            window?.makeKeyAndOrderFront(nil)
+        }
         controllers.append(controller)
         hasShownDocument = true
         if let anchor, controllers.contains(where: { $0.window === anchor }), anchor !== window {
