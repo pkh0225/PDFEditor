@@ -295,7 +295,10 @@ final class PDFEditorModel {
         if isFitToWindow, !applyingFit {
             if abs(newScale - fitScale) > 0.0001, fitScale > 0 {
                 // PDFKit 배치 과정에서 바뀐 배율을 다음 화면 주기에 복원한다.
-                DispatchQueue.main.async { [weak self] in self?.applyFitScale(force: true) }
+                Task { @MainActor [weak self] in
+                    await Task.yield()
+                    self?.applyFitScale(force: true)
+                }
             }
             return
         }
