@@ -101,6 +101,7 @@ final class DocumentCoordinator: NSObject, NSApplicationDelegate, NSWindowDelega
     /// 열려 있는 문서 창의 관리 객체 목록이다.
     private var controllers: [DocumentWindowController] = []
     private var aboutWindow: NSWindow?
+    private let updateChecker = AppUpdateChecker()
 
     private var active: DocumentWindowController? {
         controllers.first { $0.window === NSApp.keyWindow }
@@ -120,6 +121,8 @@ final class DocumentCoordinator: NSObject, NSApplicationDelegate, NSWindowDelega
                 if controller.model.document != nil { show(controller, in: active?.window) }
             }
             if controllers.isEmpty { newTab(in: nil) }
+            // 복구 안내와 겹치지 않도록 복구 처리가 끝난 뒤 확인한다.
+            updateChecker.checkOnLaunch()
         }
     }
 
@@ -235,6 +238,9 @@ final class DocumentCoordinator: NSObject, NSApplicationDelegate, NSWindowDelega
 
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         switch menuItem.title {
+        case "실행 시 업데이트 확인":
+            menuItem.state = updateChecker.preferences.checkOnLaunch ? .on : .off
+            return true
         case "저장": return active?.model.canSave == true
         case "실행 취소":
             if let editor = TextUndo.editor(in: NSApp.keyWindow) { return editor.undoManager?.canUndo == true }
@@ -269,6 +275,12 @@ final class DocumentCoordinator: NSObject, NSApplicationDelegate, NSWindowDelega
         }
         let app = menu("PDF 편집기")
         app.addItem(item("PDFEditor 정보") { [weak self] in self?.showAbout() })
+        app.addItem(.separator())
+        app.addItem(item("업데이트 확인…") { [weak self] in self?.updateChecker.checkManually() })
+        app.addItem(item("실행 시 업데이트 확인") { [weak self] in
+            guard let preferences = self?.updateChecker.preferences else { return }
+            preferences.checkOnLaunch.toggle()
+        })
         app.addItem(.separator())
         app.addItem(item("PDF 편집기 종료", key: "q") { NSApp.terminate(nil) })
         let file = menu("파일")
