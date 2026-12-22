@@ -627,6 +627,46 @@ final class RegressionTests: XCTestCase {
         XCTAssertEqual(heights.count, 1, "\(heights)")
     }
 
+    // MARK: - 업데이트 확인
+
+    func testAppVersionComparison() throws {
+        func version(_ string: String) throws -> AppVersion { try XCTUnwrap(AppVersion(string: string), string) }
+        XCTAssertLessThan(try version("1.4.9"), try version("1.4.10"))
+        XCTAssertLessThan(try version("1.4"), try version("1.4.1"))
+        XCTAssertLessThan(try version("1.9.9"), try version("2.0"))
+        XCTAssertEqual(try version("v1.4.1"), try version("1.4.1"))
+        XCTAssertEqual(try version("1.4"), try version("1.4.0"))
+        for invalid in ["", "v", "latest", "1..2", "1.x"] { XCTAssertNil(AppVersion(string: invalid), invalid) }
+    }
+
+    func testUpdateCompareUsesReleaseTag() throws {
+        let base = "https://github.com/pkh0225/PDFEditor/releases"
+        let release = try XCTUnwrap(URL(string: "\(base)/tag/1.5.0"))
+        XCTAssertEqual(AppUpdateChecker.compare(local: "1.4.1", releaseURL: release),
+                       .updateAvailable(local: "1.4.1", remote: "1.5.0", pageURL: release))
+        XCTAssertEqual(AppUpdateChecker.compare(local: "1.5.0", releaseURL: release), .upToDate(local: "1.5.0", remote: "1.5.0"))
+        XCTAssertEqual(AppUpdateChecker.compare(local: "1.6.0", releaseURL: release), .upToDate(local: "1.6.0", remote: "1.5.0"))
+        // 릴리즈가 하나도 없으면 태그 없는 목록 주소로 이동한다.
+        XCTAssertEqual(AppUpdateChecker.compare(local: "1.5.0", releaseURL: try XCTUnwrap(URL(string: base))), .unavailable)
+    }
+
+    func testUpdatePreferences() throws {
+        let suite = "PDFEditorTests.update.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let preferences = AppUpdatePreferences(defaults: defaults)
+
+        XCTAssertTrue(preferences.checkOnLaunch)
+        preferences.checkOnLaunch = false
+        XCTAssertFalse(preferences.checkOnLaunch)
+
+        let now = Date()
+        XCTAssertFalse(preferences.isSnoozed(at: now))
+        preferences.snooze(forDays: 7, from: now)
+        XCTAssertTrue(preferences.isSnoozed(at: now.addingTimeInterval(7 * 86_400 - 1)))
+        XCTAssertFalse(preferences.isSnoozed(at: now.addingTimeInterval(7 * 86_400)))
+    }
+
     // MARK: - 도우미
 
     private func photoPage(_ type: NSBitmapImageRep.FileType, properties: [NSBitmapImageRep.PropertyKey: Any], seed: UInt32 = 1) throws -> PDFPage {
