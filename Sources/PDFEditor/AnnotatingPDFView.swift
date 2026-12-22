@@ -606,7 +606,8 @@ final class AnnotatingPDFView: PDFView {
         guard !layoutRefreshScheduled else { return }
         layoutRefreshScheduled = true
         // 배치 중 PDF 배율이나 하위 뷰를 바꾸면 창 배치가 다시 시작될 수 있다.
-        DispatchQueue.main.async { [weak self] in
+        Task { @MainActor [weak self] in
+            await Task.yield()
             guard let self else { return }
             self.layoutRefreshScheduled = false
             self.startStrokeObservation()

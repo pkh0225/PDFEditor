@@ -103,7 +103,8 @@ final class DocumentCoordinator: NSObject, NSApplicationDelegate, NSWindowDelega
 
     /// 창이 표시된 뒤 초기 화면 맞춤을 적용한다.
     private func refreshFitAfterShowing(_ window: NSWindow) {
-        DispatchQueue.main.async { [weak self, weak window] in
+        Task { @MainActor [weak self, weak window] in
+            await Task.yield()
             guard let self, let window,
                   let controller = self.controllers.first(where: { $0.window === window }),
                   controller.model.isFitToWindow else { return }
