@@ -1,4 +1,4 @@
-# PDF 편집기 (PDFEditor)
+# PDF 편집기 (PDFEditor) Mac
 
 macOS용 간단한 PDF 편집 앱입니다. 페이지를 정리하고, 글자·그림·서명을 넣고, 암호를 걸어 저장할 수 있습니다.
 
