@@ -11,12 +11,9 @@ final class PageEntry: Identifiable {
     var page: PDFPage
     /// 회전 등으로 썸네일을 다시 그려야 할 때 증가한다.
     var revision = 0
-    /// 처음 열었을 때 보이던 가로/세로 비율. 회전해도 썸네일 행이 줄어들지 않게 하는 기준이다.
-    let initialAspectRatio: CGFloat
 
     init(page: PDFPage) {
         self.page = page
-        initialAspectRatio = page.displayedAspectRatio
     }
 }
 

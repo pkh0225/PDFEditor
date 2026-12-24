@@ -555,7 +555,27 @@ final class RegressionTests: XCTestCase {
         }
     }
 
-    /// 목록을 좁히면 행 높이도 줄어 썸네일 사이가 벌어지지 않아야 하고, 가로로 회전해도 행 높이는 유지되어야 한다.
+    /// 목록을 넓혀 썸네일이 커지면 이미지도 그만큼 큰 해상도로 그려야 한다.
+    func testThumbnailImageSizeFollowsRowHeight() throws {
+        XCTAssertEqual(PageThumbnails.imageHeight(forRowHeight: 100), 180)
+        XCTAssertEqual(PageThumbnails.imageHeight(forRowHeight: 188), 180)
+        XCTAssertEqual(PageThumbnails.imageHeight(forRowHeight: 250), 360)
+        XCTAssertEqual(PageThumbnails.imageHeight(forRowHeight: 528), 540)
+        XCTAssertEqual(PageThumbnails.imageHeight(forRowHeight: 540), 540)
+
+        let entry = PageEntry(page: try blankPage())
+        let small = PageThumbnails.image(for: entry)
+        let large = PageThumbnails.image(for: entry, height: 540)
+        XCTAssertGreaterThan(large.size.height, small.size.height * 2.5)
+        // 큰 이미지를 그려도 내보내기 창 등에서 쓰는 작은 이미지는 그대로여야 한다.
+        XCTAssertTrue(PageThumbnails.image(for: entry) === small)
+        XCTAssertTrue(PageThumbnails.cachedImage(for: entry) === large)
+        entry.revision += 1
+        XCTAssertNil(PageThumbnails.cachedImage(for: entry))
+    }
+
+    /// 목록을 넓히면 최대 너비까지 썸네일이 계속 커지고, 좁히면 행 높이도 줄어 썸네일 사이가 벌어지지 않아야 한다.
+    /// 회전하면 세로와 가로 페이지 모두 행 높이가 새 방향을 따라야 한다.
     func testThumbnailRowHeightFollowsListWidth() throws {
         _ = NSApplication.shared
         let document = PDFDocument()
@@ -583,14 +603,22 @@ final class RegressionTests: XCTestCase {
             return (0..<list.numberOfRows).map { list.rect(ofRow: $0).height }
         }
         let wide = try heights(width: 420)
-        XCTAssertEqual(wide[0], wide[1], accuracy: 1)
+        let medium = try heights(width: 300)
+        XCTAssertGreaterThan(wide[0], medium[0] + 100)
+        XCTAssertGreaterThan(wide[1], medium[1] + 50)
         let narrow = try heights(width: 120)
         XCTAssertLessThan(narrow[0], wide[0] - 50)
         XCTAssertLessThan(narrow[1], narrow[0] - 30)
 
-        model.rotate([model.entries[0]], left: false)
-        XCTAssertEqual(try heights(width: 120)[0], narrow[0], accuracy: 1)
-        XCTAssertEqual(try heights(width: 420)[0], wide[0], accuracy: 1)
+        model.rotate(model.entries, left: false)
+        let rotated = try heights(width: 420)
+        XCTAssertLessThan(rotated[0], wide[0] - 200)
+        XCTAssertGreaterThan(rotated[1], wide[1] + 200)
+
+        model.rotate(model.entries, left: true)
+        let restored = try heights(width: 420)
+        XCTAssertEqual(restored[0], wide[0], accuracy: 1)
+        XCTAssertEqual(restored[1], wide[1], accuracy: 1)
     }
 
     /// 목록 높이가 창 높이와 비슷하면 스크롤 막대가 생겼다 사라지기를 반복할 수 있다.
