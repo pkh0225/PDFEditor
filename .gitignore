@@ -6,3 +6,6 @@ build/
 
 # macOS
 .DS_Store
+
+# Cursor 로컬 규칙
+.cursor/rules/
