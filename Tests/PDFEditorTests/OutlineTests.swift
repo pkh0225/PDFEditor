@@ -246,6 +246,52 @@ final class OutlineTests: XCTestCase {
         }
     }
 
+    /// 창 크기를 바꿔도 왼쪽 목록은 사용자가 정한 너비를 지키고, 끝까지 넓혀도 툴바가 잘리지 않아야 한다.
+    func testSidebarKeepsWidthAndLeavesRoomForToolbar() throws {
+        let window = try show(size: NSSize(width: 1100, height: 700), pages: 3)
+        defer { window.close() }
+        settle(0.3)
+        let split = try XCTUnwrap(splitView(in: window.contentView))
+        func widths() -> [CGFloat] { split.arrangedSubviews.map(\.frame.width) }
+        func resize(_ width: CGFloat) {
+            window.setContentSize(NSSize(width: width, height: 700))
+            settle(0.2)
+        }
+
+        split.setPosition(250, ofDividerAt: 0)
+        settle(0.1)
+        for width in [1400.0, 900, 1100] {
+            resize(width)
+            XCTAssertEqual(widths()[0], 250, accuracy: 1, "\(width)")
+        }
+
+        resize(ContentView.minWidth)
+        split.setPosition(420, ofDividerAt: 0)
+        settle(0.1)
+        XCTAssertGreaterThanOrEqual(widths()[0], 180)
+        XCTAssertGreaterThanOrEqual(widths()[1], DetailToolbar.minWidth)
+
+        // 좁은 창에서 주석 목록을 열면 창이 넓어지고, 닫으면 다시 좁힐 수 있다.
+        model.showsAnnotations = true
+        settle(0.4)
+        XCTAssertGreaterThanOrEqual(window.contentLayoutRect.width, 890)
+        XCTAssertGreaterThanOrEqual(widths()[1], DetailToolbar.minWidth)
+        XCTAssertLessThanOrEqual(split.frame.width, window.contentLayoutRect.width + 1)
+        model.showsAnnotations = false
+        settle(0.4)
+        resize(ContentView.minWidth)
+        XCTAssertEqual(window.contentLayoutRect.width, ContentView.minWidth, accuracy: 1)
+        XCTAssertLessThanOrEqual(split.frame.width, ContentView.minWidth + 1)
+        XCTAssertGreaterThanOrEqual(widths()[1], DetailToolbar.minWidth)
+    }
+
+    /// 툴바에 버튼을 추가하고 최소 너비를 늘리지 않으면 실패한다.
+    func testToolbarFitsMinimumWidth() throws {
+        _ = try open(pages: 1)
+        let size = NSHostingController(rootView: DetailToolbar(model: model)).sizeThatFits(in: CGSize(width: 0, height: 200))
+        XCTAssertLessThanOrEqual(size.width, DetailToolbar.minWidth)
+    }
+
     // MARK: - 도우미
 
     private var labels: [String] {

@@ -1298,6 +1298,24 @@ final class PDFEditorModel {
         setScale(CGFloat(percent) / 100)
     }
 
+    /// 확대/축소 슬라이더의 위치(0~1). 배율의 로그값에 비례해 낮은 배율도 고르게 조절된다.
+    /// 창 맞춤 등으로 배율이 슬라이더 범위를 벗어나면 가까운 끝에 둔다.
+    var zoomSliderPosition: Double {
+        get {
+            let position = log(Double(scaleFactor) / Self.sliderMinScale) / Self.sliderLogRange
+            return min(max(position, 0), 1)
+        }
+        set {
+            let position = min(max(newValue, 0), 1)
+            let scale = Self.sliderMinScale * exp(position * Self.sliderLogRange)
+            // 100% 근처에서는 정확히 100%에 맞춘다.
+            setScale(abs(scale - 1) < 0.04 ? 1 : CGFloat(scale))
+        }
+    }
+
+    private static let sliderMinScale = Double(zoomSteps.first!)
+    private static let sliderLogRange = log(Double(zoomSteps.last!) / sliderMinScale)
+
     private func setScale(_ scale: CGFloat) {
         pdfView.autoScales = false
         isFitToWindow = false

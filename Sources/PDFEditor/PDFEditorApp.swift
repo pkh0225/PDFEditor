@@ -25,7 +25,7 @@ private final class DocumentWindowController: NSWindowController {
                               backing: .buffered, defer: false)
         super.init(window: window)
         window.title = model.title
-        window.minSize = NSSize(width: 720, height: 420)
+        window.minSize = NSSize(width: ContentView.minWidth, height: 420)
         window.tabbingIdentifier = "PDFEditorDocument"
         window.tabbingMode = .preferred
         window.isReleasedWhenClosed = false
