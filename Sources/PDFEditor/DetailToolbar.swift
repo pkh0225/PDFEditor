@@ -1,23 +1,23 @@
 import SwiftUI
 
 /// 오른쪽 상세 화면 위쪽 툴바:
-/// 확대/축소 · 화면 맞춤 · 회전 · 텍스트/손글씨 도구
+/// 회전 · 페이지 편집 · 텍스트/손글씨 도구
 struct DetailToolbar: View {
     /// 화면과 기능에서 사용하는 PDF 편집 상태다.
     let model: PDFEditorModel
 
-    /// 슬라이더를 숨겼을 때 모든 버튼이 잘리지 않고 들어가는 너비. 버튼을 추가하면 함께 늘려야 한다.
+    /// 모든 버튼이 잘리지 않고 들어가는 너비. 버튼을 추가하면 함께 늘려야 한다.
     static let minWidth: CGFloat = 548
 
-    @State private var zoomText = ""
     @State private var showStylePopover = false
 
     var body: some View {
         VStack(spacing: 0) {
-            // 폭이 부족하면 확대/축소 슬라이더만 숨긴다.
-            ViewThatFits(in: .horizontal) {
-                topRow(showsZoomSlider: true)
-                topRow(showsZoomSlider: false)
+            HStack(spacing: 14) {
+                Spacer(minLength: 0)
+                viewControls
+                Spacer(minLength: 0)
+                iconButton("printer", help: "인쇄 (⌘P)\n현재 문서를 인쇄합니다.") { model.printDocument() }
             }
             .padding(.horizontal, 12)
             .frame(maxWidth: .infinity)
@@ -39,64 +39,10 @@ struct DetailToolbar: View {
         .background(.bar)
     }
 
-    private func topRow(showsZoomSlider: Bool) -> some View {
-        HStack(spacing: 14) {
-            Spacer(minLength: 0)
-            zoomControls(showsSlider: showsZoomSlider)
-            separator
-            viewControls
-            Spacer(minLength: 0)
-            iconButton("printer", help: "인쇄 (⌘P)\n현재 문서를 인쇄합니다.") { model.printDocument() }
-        }
-    }
-
-    // MARK: - 확대/축소
-
-    private func zoomControls(showsSlider: Bool) -> some View {
-        HStack(spacing: 6) {
-            iconButton("minus", help: "축소\n페이지를 더 작게 표시합니다.") { model.zoomOut() }
-            if showsSlider {
-                Slider(value: Binding(
-                    get: { model.zoomSliderPosition },
-                    set: { model.zoomSliderPosition = $0 }
-                ))
-                .controlSize(.small)
-                .frame(width: 120)
-                .accessibilityLabel("확대/축소")
-                .accessibilityValue("\(model.zoomPercent)%")
-                .featureTooltip("확대/축소\n오른쪽으로 밀면 확대, 왼쪽으로 밀면 축소합니다.")
-            }
-            iconButton("plus", help: "확대\n페이지를 더 크게 표시합니다.") { model.zoomIn() }
-            TextField("", text: $zoomText)
-                .textFieldStyle(.roundedBorder)
-                .multilineTextAlignment(.center)
-                .frame(width: 64)
-                .onSubmit(commitZoom)
-                .featureTooltip("배율 입력\n배율(%)을 입력하고 Return을 누릅니다.")
-        }
-        .onChange(of: model.zoomPercent, initial: true) { _, newValue in
-            zoomText = "\(newValue)%"
-        }
-    }
-
-    private func commitZoom() {
-        if let percent = Int(zoomText.filter(\.isNumber)), percent > 0 {
-            model.setZoomPercent(percent)
-        }
-        zoomText = "\(model.zoomPercent)%"
-        finishTyping()
-    }
-
-    /// 입력이 끝나면 칸에서 커서를 빼, 이어서 누른 ⌘Z가 문서 편집을 취소하게 한다.
-    private func finishTyping() {
-        model.pdfView.window?.makeFirstResponder(nil)
-    }
-
-    // MARK: - 보기 / 회전
+    // MARK: - 회전 / 페이지
 
     private var viewControls: some View {
         HStack(spacing: 6) {
-            iconButton("rectangle.expand.vertical", help: "창 너비에 맞추기\n현재 페이지가 창 너비를 채우도록 배율을 맞춥니다.", isOn: model.isFitToWindow) { model.fitToWindow() }
             iconButton("rotate.left", help: "왼쪽 회전\n현재 페이지 또는 선택한 페이지를 왼쪽으로 90° 돌립니다.") { model.rotateCurrentPage(left: true) }
             iconButton("rotate.right", help: "오른쪽 회전\n현재 페이지 또는 선택한 페이지를 오른쪽으로 90° 돌립니다.") { model.rotateCurrentPage() }
             iconButton("level", help: "기울기 맞추기\n글자가 있는 페이지를 찾아 기울어져 있으면 수평으로 돌립니다.") {
@@ -213,16 +159,24 @@ struct DetailToolbar: View {
 
     // MARK: - 공용
 
-    private var separator: some View {
-        Divider().frame(height: 20)
-    }
-
     private func iconButton(
         _ systemName: String,
         help: String,
         isOn: Bool = false,
         action: @escaping () -> Void
     ) -> some View {
+        ToolbarIconButton(systemName: systemName, help: help, isOn: isOn, action: action)
+    }
+}
+
+/// 상단 툴바와 하단 바가 함께 쓰는 아이콘 버튼
+struct ToolbarIconButton: View {
+    let systemName: String
+    let help: String
+    var isOn = false
+    let action: () -> Void
+
+    var body: some View {
         Button(action: action) {
             Image(systemName: systemName)
                 .font(.system(size: 14, weight: .regular))

@@ -132,7 +132,8 @@ PDFEditor/
     ├── main.swift               # 진입점
     ├── PDFEditorApp.swift       # App, 메뉴 명령, AppDelegate
     ├── ContentView.swift        # 메인 화면(스플릿 뷰, 툴바, 첫 화면)
-    ├── DetailToolbar.swift      # 상세 화면 상단 툴바(페이지 이동, 줌, 도구 등)
+    ├── DetailToolbar.swift      # 상세 화면 상단 툴바(회전, 페이지 편집, 도구 등)
+    ├── ZoomBar.swift            # 상세 화면 하단 바(창 너비 맞추기, 확대/축소)
     ├── ThumbnailSidebar.swift   # 썸네일 목록과 우클릭 메뉴
     ├── OutlineSidebar.swift     # 왼쪽 패널 전환과 목차 목록
     ├── PageTransfer.swift       # 문서 사이 페이지 드래그

@@ -55,6 +55,8 @@ struct ContentView: View {
                             Divider()
                         }
                         PDFKitView(pdfView: model.pdfView)
+                        Divider()
+                        ZoomBar(model: model)
                     }
                     .frame(minWidth: DetailToolbar.minWidth)
                     // 창 크기가 바뀌면 이 영역만 늘고 줄어, 양옆 패널은 사용자가 정한 너비를 지킨다.
