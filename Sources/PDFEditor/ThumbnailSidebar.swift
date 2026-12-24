@@ -180,7 +180,14 @@ private struct ThumbnailRow: View {
 
     @State private var image: NSImage?
 
+    /// 이미지를 다시 그려야 하는 조건
+    private struct RenderKey: Hashable {
+        let revision: Int
+        let imageHeight: CGFloat
+    }
+
     var body: some View {
+        let imageHeight = PageThumbnails.imageHeight(forRowHeight: height)
         VStack(spacing: 4) {
             thumbnail
                 .frame(height: height)
@@ -197,12 +204,13 @@ private struct ThumbnailRow: View {
         .frame(maxWidth: .infinity)
         .padding(.vertical, 6)
         .contentShape(Rectangle())
-        // 회전 등으로 revision이 바뀌면 썸네일을 다시 그린다.
-        .task(id: entry.revision) {
+        // 회전 등으로 revision이 바뀌거나 목록을 넓혀 더 큰 이미지가 필요하면 썸네일을 다시 그린다.
+        // 그동안은 이전 이미지를 늘려 보여 준다.
+        .task(id: RenderKey(revision: entry.revision, imageHeight: imageHeight)) {
             // 목록 배치가 끝난 뒤 필요한 썸네일만 생성한다.
             await Task.yield()
             guard !Task.isCancelled else { return }
-            image = PageThumbnails.image(for: entry)
+            image = PageThumbnails.image(for: entry, height: imageHeight)
         }
         // 화면 밖으로 나간 행은 이미지를 놓아 준다. 다시 보이면 위 작업이 새로 채운다.
         .onDisappear { image = nil }
@@ -234,16 +242,24 @@ private struct ThumbnailRow: View {
 
 /// 왼쪽 목록과 페이지 선택 창이 같이 쓰는 썸네일.
 enum PageThumbnails {
-    /// 왼쪽 목록에서 썸네일이 차지할 수 있는 가장 큰 영역. (목록 최대 너비 × 행 높이)
+    /// 작은 썸네일의 최대 크기. 너비는 왼쪽 목록의 최대 너비와 같다.
     static let rowSize = CGSize(width: 420, height: 180)
+    /// 왼쪽 목록 행의 최대 높이. A4 세로 페이지가 목록 최대 너비까지 커질 수 있는 값이다.
+    static let maxRowHeight: CGFloat = 540
+    /// 왼쪽 목록에 쓰는 이미지 높이 단계. 너비를 조절하는 동안 매번 다시 그리지 않도록 단계로 나눈다.
+    private static let imageHeights: [CGFloat] = [rowSize.height, 360, maxRowHeight]
     /// 목록 너비에서 그림이 쓸 수 없는 좌우 여백. 스크롤 막대가 보이는지와 관계없이 같은 값을 써야 한다.
     private static let rowMargin: CGFloat = 47
 
-    /// 목록이 좁으면 행 높이도 그림에 맞춰 줄인다. 가로로 회전해도 처음 높이보다 줄이지 않아 목록이 출렁이지 않는다.
+    /// 행 높이를 목록 너비와 지금 보이는 페이지 방향에 맞춘다. 회전하면 높이도 함께 바뀐다.
     @MainActor
     static func rowHeight(for entry: PageEntry, listWidth: CGFloat) -> CGFloat {
-        let ratio = min(entry.page.displayedAspectRatio, entry.initialAspectRatio)
-        return min(max((max(listWidth - rowMargin, 1) / ratio).rounded(), 24), rowSize.height)
+        min(max((max(listWidth - rowMargin, 1) / entry.page.displayedAspectRatio).rounded(), 24), maxRowHeight)
+    }
+
+    /// 행 높이에 맞는 이미지 높이 단계. 10%까지는 늘려 보여도 차이가 거의 없어 한 단계 작은 이미지를 쓴다.
+    static func imageHeight(forRowHeight height: CGFloat) -> CGFloat {
+        imageHeights.first { height <= $0 * 1.1 } ?? maxRowHeight
     }
 
     /// 그려 둔 썸네일과 그때의 페이지 상태
@@ -258,10 +274,10 @@ enum PageThumbnails {
     }
 
     /// 페이지가 많아도 메모리를 정해진 만큼만 쓰고, 넘치면 버렸다가 필요할 때 다시 그린다.
-    /// 삭제한 페이지나 닫은 문서를 붙잡지 않도록 페이지 대신 식별자를 key로 쓴다.
+    /// 삭제한 페이지나 닫은 문서를 붙잡지 않도록 페이지 대신 식별자와 이미지 높이를 key로 쓴다.
     @MainActor
-    private static let cache: NSCache<NSUUID, Cached> = {
-        let cache = NSCache<NSUUID, Cached>()
+    private static let cache: NSCache<NSString, Cached> = {
+        let cache = NSCache<NSString, Cached>()
         cache.totalCostLimit = 128 * 1024 * 1024
         return cache
     }()
@@ -283,20 +299,29 @@ enum PageThumbnails {
         return page.thumbnail(of: thumbSize, for: .cropBox)
     }
 
-    /// 이미 그려 둔 썸네일. 없거나 페이지가 바뀌었으면 nil.
+    private static func cacheKey(for entry: PageEntry, height: CGFloat) -> NSString {
+        "\(entry.id.uuidString)-\(Int(height))" as NSString
+    }
+
+    /// 이미 그려 둔 썸네일 중 가장 큰 것. 없거나 페이지가 바뀌었으면 nil.
     @MainActor
     static func cachedImage(for entry: PageEntry) -> NSImage? {
-        guard let cached = cache.object(forKey: entry.id as NSUUID), cached.revision == entry.revision else { return nil }
+        imageHeights.reversed().lazy.compactMap { cachedImage(for: entry, height: $0) }.first
+    }
+
+    @MainActor
+    private static func cachedImage(for entry: PageEntry, height: CGFloat) -> NSImage? {
+        guard let cached = cache.object(forKey: cacheKey(for: entry, height: height)), cached.revision == entry.revision else { return nil }
         return cached.image
     }
 
-    /// 왼쪽 목록에 이미 있는 이미지를 우선 쓰고, 아직 없으면 같은 방식으로 만든다.
+    /// 같은 높이로 그려 둔 이미지를 우선 쓰고, 아직 없으면 새로 그린다. 높이를 정하지 않으면 작은 썸네일을 쓴다.
     @MainActor
-    static func image(for entry: PageEntry) -> NSImage {
-        if let image = cachedImage(for: entry) { return image }
-        let rendered = smallImage(for: entry.page)
+    static func image(for entry: PageEntry, height: CGFloat = rowSize.height) -> NSImage {
+        if let image = cachedImage(for: entry, height: height) { return image }
+        let rendered = image(for: entry.page, fitting: CGSize(width: rowSize.width, height: height))
         let bytes = rendered.representations.reduce(0) { $0 + $1.pixelsWide * $1.pixelsHigh * 4 }
-        cache.setObject(Cached(image: rendered, revision: entry.revision), forKey: entry.id as NSUUID, cost: bytes)
+        cache.setObject(Cached(image: rendered, revision: entry.revision), forKey: cacheKey(for: entry, height: height), cost: bytes)
         return rendered
     }
 }
