@@ -292,6 +292,14 @@ final class OutlineTests: XCTestCase {
         XCTAssertLessThanOrEqual(size.width, DetailToolbar.minWidth)
     }
 
+    /// 하단 확대/축소 바는 창을 가장 좁혀도 슬라이더까지 모두 들어가야 한다.
+    func testZoomBarFitsMinimumWidth() throws {
+        _ = try open(pages: 1)
+        let size = NSHostingController(rootView: ZoomBar(model: model)).sizeThatFits(in: CGSize(width: 0, height: 200))
+        XCTAssertGreaterThan(size.width, 0)
+        XCTAssertLessThanOrEqual(size.width, DetailToolbar.minWidth)
+    }
+
     // MARK: - 도우미
 
     private var labels: [String] {
