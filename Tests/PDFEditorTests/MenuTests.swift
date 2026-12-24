@@ -46,6 +46,35 @@ final class MenuTests: XCTestCase {
         XCTAssertEqual(model.zoomPercent, 10)
     }
 
+    func testZoomSliderChangesScale() throws {
+        coordinator.newDocument(in: nil)
+        let model = try XCTUnwrap(coordinator.activeModel)
+        model.fitToWindow()
+        model.zoomSliderPosition = 0
+        XCTAssertEqual(model.zoomPercent, 10)
+        XCTAssertFalse(model.isFitToWindow)
+        model.zoomSliderPosition = 1
+        XCTAssertEqual(model.zoomPercent, 800)
+        model.zoomSliderPosition = 2
+        XCTAssertEqual(model.zoomPercent, 800)
+        model.zoomSliderPosition = -1
+        XCTAssertEqual(model.zoomPercent, 10)
+    }
+
+    func testZoomSliderFollowsScaleAndSnapsToActualSize() throws {
+        coordinator.newDocument(in: nil)
+        let model = try XCTUnwrap(coordinator.activeModel)
+        model.setZoomPercent(100)
+        let actualSize = model.zoomSliderPosition
+        XCTAssertEqual(actualSize, 0.525, accuracy: 0.01)
+        model.zoomSliderPosition = actualSize + 0.005
+        XCTAssertEqual(model.scaleFactor, 1)
+        try press("=")
+        XCTAssertGreaterThan(model.zoomSliderPosition, actualSize)
+        model.setZoomPercent(10)
+        XCTAssertEqual(model.zoomSliderPosition, 0, accuracy: 0.001)
+    }
+
     func testViewMenuIsDisabledWithoutDocument() throws {
         coordinator.newTab(in: nil)
         for title in ["확대", "축소", "실제 크기", "창 너비에 맞추기"] { XCTAssertFalse(try viewItem(title).isEnabled, title) }

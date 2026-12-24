@@ -23,7 +23,47 @@ struct LeftSidebar: View {
             else {
                 ThumbnailSidebar(model: model)
             }
+            Divider()
+            PageNumberBar(model: model)
         }
+    }
+}
+
+/// 왼쪽 패널 맨 아래에서 현재 페이지 번호를 보여 주고, 번호를 입력해 이동하는 칸
+private struct PageNumberBar: View {
+    /// 화면과 기능에서 사용하는 PDF 편집 상태다.
+    let model: PDFEditorModel
+    @State private var pageText = ""
+
+    var body: some View {
+        HStack(spacing: 6) {
+            TextField("", text: $pageText)
+                .textFieldStyle(.roundedBorder)
+                .multilineTextAlignment(.center)
+                .frame(width: 46)
+                .onSubmit(commitPage)
+                .accessibilityLabel("페이지 번호")
+                .featureTooltip("페이지 이동\n페이지 번호를 입력하고 Return을 누릅니다.")
+            Text("/ \(model.entries.count)")
+                .monospacedDigit()
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+        }
+        .frame(maxWidth: .infinity)
+        .frame(height: 34)
+        .onChange(of: model.selectedIndex, initial: true) { _, newValue in
+            pageText = newValue.map { String($0 + 1) } ?? ""
+        }
+    }
+
+    private func commitPage() {
+        if let number = Int(pageText.filter(\.isNumber)) {
+            model.goToPage(number: number)
+        }
+        // 입력값 대신 실제 현재 페이지로 되돌려 표시
+        pageText = model.selectedIndex.map { String($0 + 1) } ?? ""
+        // 칸에서 커서를 빼, 이어서 누른 ⌘Z가 문서 편집을 취소하게 한다.
+        model.pdfView.window?.makeFirstResponder(nil)
     }
 }
 

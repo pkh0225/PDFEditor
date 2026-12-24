@@ -27,6 +27,14 @@ struct ContentView: View {
     let model: PDFEditorModel
     @State private var showSplit = false
 
+    /// 툴바가 잘리지 않는 창의 최소 너비. 주석 목록이 열리면 그만큼 더 필요하다.
+    private var minWindowWidth: CGFloat {
+        model.document != nil && model.showsAnnotations ? 890 : Self.minWidth
+    }
+
+    /// 왼쪽 목록이 기본 너비일 때 툴바가 모두 들어가는 창 너비
+    static let minWidth: CGFloat = 740
+
     var body: some View {
         VStack(spacing: 0) {
             documentToolbar
@@ -48,7 +56,9 @@ struct ContentView: View {
                         }
                         PDFKitView(pdfView: model.pdfView)
                     }
-                    .frame(minWidth: 480)
+                    .frame(minWidth: DetailToolbar.minWidth)
+                    // 창 크기가 바뀌면 이 영역만 늘고 줄어, 양옆 패널은 사용자가 정한 너비를 지킨다.
+                    .layoutPriority(1)
                     if model.showsAnnotations {
                         AnnotationListPanel(model: model)
                             .frame(minWidth: 200, idealWidth: 240, maxWidth: 360)
@@ -63,7 +73,7 @@ struct ContentView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .frame(minWidth: 720, minHeight: 420)
+        .frame(minWidth: minWindowWidth, minHeight: 420)
         .navigationTitle(model.title)
         .sheet(item: Binding(get: { model.cropTarget }, set: { model.cropTarget = $0 })) { entry in
             CropPageSheet(entry: entry, model: model)
@@ -92,6 +102,18 @@ struct ContentView: View {
     }
 
     private var documentToolbar: some View {
+        // 폭이 부족하면 실행 취소/다시 실행의 글자만 숨긴다.
+        ViewThatFits(in: .horizontal) {
+            documentToolbarRow(showsHistoryTitles: true)
+            documentToolbarRow(showsHistoryTitles: false)
+        }
+        .buttonStyle(.borderless)
+        .padding(.horizontal, 14)
+        .frame(height: 38)
+        .background(.bar)
+    }
+
+    private func documentToolbarRow(showsHistoryTitles: Bool) -> some View {
         HStack(spacing: 12) {
                 Button { model.requestNewDocument() } label: {
                     Label("새로 만들기", systemImage: "doc.badge.plus")
@@ -102,6 +124,15 @@ struct ContentView: View {
                     Label("열기", systemImage: "folder")
                 }
                 .featureTooltip("PDF 열기 (⌘O)\n컴퓨터에서 편집할 PDF를 선택합니다.")
+
+                Divider().frame(height: 20)
+
+                if showsHistoryTitles {
+                    historyButtons
+                }
+                else {
+                    historyButtons.labelStyle(.iconOnly)
+                }
             Spacer()
                 Button { model.save() } label: {
                     Label("저장", systemImage: "square.and.arrow.down")
@@ -126,10 +157,21 @@ struct ContentView: View {
                 .disabled(model.document == nil)
                 .featureTooltip("PDF 자동 분할\n지정한 페이지 수마다 새 PDF를 만듭니다.")
         }
-        .buttonStyle(.borderless)
-        .padding(.horizontal, 14)
-        .frame(height: 38)
-        .background(.bar)
+    }
+
+    @ViewBuilder
+    private var historyButtons: some View {
+        Button { model.undo() } label: {
+            Label("실행 취소", systemImage: "arrow.uturn.backward")
+        }
+        .disabled(!model.canUndo)
+        .featureTooltip("실행 취소 (⌘Z)\n마지막 편집을 되돌립니다.")
+
+        Button { model.redo() } label: {
+            Label("다시 실행", systemImage: "arrow.uturn.forward")
+        }
+        .disabled(!model.canRedo)
+        .featureTooltip("다시 실행 (⇧⌘Z)\n되돌린 편집을 다시 적용합니다.")
     }
 
     private var straighteningOverlay: some View {
@@ -168,15 +210,16 @@ struct ContentView: View {
     }
 }
 
-/// 왼쪽 칸의 너비 범위. HSplitView는 idealWidth를 따르지 않고 처음에 최대 너비로 펼치므로,
-/// 처음 배치가 끝날 때까지 최대 너비를 기본 너비로 묶어 넓게 보였다가 줄어들지 않게 한다.
+/// 왼쪽 칸의 너비 범위. HSplitView는 idealWidth를 따르지 않고 처음에 최소나 최대 너비로 배치하므로,
+/// 처음 배치가 끝날 때까지 기본 너비로 묶어 다른 너비로 보였다가 바뀌지 않게 한다.
 private struct SidebarWidth: ViewModifier {
     private static let initialWidth: CGFloat = 180
     @State private var isPositioned = false
 
     func body(content: Content) -> some View {
         content
-            .frame(minWidth: 120, idealWidth: Self.initialWidth, maxWidth: isPositioned ? 420 : Self.initialWidth)
+            .frame(minWidth: isPositioned ? 120 : Self.initialWidth, idealWidth: Self.initialWidth,
+                   maxWidth: isPositioned ? 420 : Self.initialWidth)
             .background(InitialSplitWidth(width: Self.initialWidth) { isPositioned = true })
     }
 }
