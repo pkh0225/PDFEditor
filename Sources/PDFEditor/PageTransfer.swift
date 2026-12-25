@@ -46,10 +46,19 @@ enum PageTransfer {
 
 /// 순서를 바꿀 수 있는 SwiftUI 목록은 드래그를 "이동"으로만 내보내 다른 목록이 받지 못한다. 복사도 허용하게 한다.
 struct PageDragSource: NSViewRepresentable {
-    func makeNSView(context: Context) -> NSView { Probe() }
+    /// 찾은 목록을 기억할 편집 모델
+    let model: PDFEditorModel
+
+    func makeNSView(context: Context) -> NSView {
+        let probe = Probe()
+        probe.model = model
+        return probe
+    }
     func updateNSView(_ view: NSView, context: Context) { (view as? Probe)?.apply() }
 
     private final class Probe: NSView {
+        weak var model: PDFEditorModel?
+
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
             apply()
@@ -59,7 +68,9 @@ struct PageDragSource: NSViewRepresentable {
             // 목록이 만들어진 뒤에 찾는다.
             Task { [weak self] in
                 await Task.yield()
-                self?.table?.setDraggingSourceOperationMask([.copy, .move], forLocal: true)
+                guard let self, let table = self.table else { return }
+                table.setDraggingSourceOperationMask([.copy, .move], forLocal: true)
+                self.model?.thumbnailTable = table
             }
         }
 

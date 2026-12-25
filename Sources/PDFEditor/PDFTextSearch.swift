@@ -16,25 +16,25 @@ enum PDFTextSearch {
     }
 
     static func selections(on page: PDFPage, query: String) -> [PDFSelection] {
+        guard let text = page.string else { return [] }
+        return ranges(in: text, query: query).compactMap { page.selection(for: NSRange($0, in: text)) }
+    }
+
+    /// 글에서 검색어가 있는 범위들
+    static func ranges(in text: String, query: String) -> [Range<String.Index>] {
         let needle = normalize(query).text
-        guard !needle.isEmpty, let text = page.string, !text.isEmpty else { return [] }
-        var results: [PDFSelection] = []
-        do {
-            let normalized = normalize(text)
-            var from = normalized.text.startIndex
-            while from < normalized.text.endIndex,
-                  let found = normalized.text.range(of: needle, range: from..<normalized.text.endIndex) {
-                let start = normalized.text.distance(from: normalized.text.startIndex, to: found.lowerBound)
-                let end = normalized.text.distance(from: normalized.text.startIndex, to: found.upperBound) - 1
-                if normalized.origins.indices.contains(start), normalized.origins.indices.contains(end) {
-                    let lower = normalized.origins[start]
-                    let upper = text.index(after: normalized.origins[end])
-                    if let selection = page.selection(for: NSRange(lower..<upper, in: text)) {
-                        results.append(selection)
-                    }
-                }
-                from = found.upperBound
+        guard !needle.isEmpty, !text.isEmpty else { return [] }
+        var results: [Range<String.Index>] = []
+        let normalized = normalize(text)
+        var from = normalized.text.startIndex
+        while from < normalized.text.endIndex,
+              let found = normalized.text.range(of: needle, range: from..<normalized.text.endIndex) {
+            let start = normalized.text.distance(from: normalized.text.startIndex, to: found.lowerBound)
+            let end = normalized.text.distance(from: normalized.text.startIndex, to: found.upperBound) - 1
+            if normalized.origins.indices.contains(start), normalized.origins.indices.contains(end) {
+                results.append(normalized.origins[start]..<text.index(after: normalized.origins[end]))
             }
+            from = found.upperBound
         }
         return results
     }

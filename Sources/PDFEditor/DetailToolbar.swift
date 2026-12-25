@@ -1,70 +1,112 @@
 import SwiftUI
 
 /// 오른쪽 상세 화면 위쪽 툴바:
-/// 회전 · 페이지 편집 · 텍스트/손글씨 도구
+/// 왼쪽 패널 · 실행 취소 · 페이지 편집 · 찾기 · 내보내기, 그 아래에 펼치는 주석 도구
 struct DetailToolbar: View {
     /// 화면과 기능에서 사용하는 PDF 편집 상태다.
     let model: PDFEditorModel
 
     /// 모든 버튼이 잘리지 않고 들어가는 너비. 버튼을 추가하면 함께 늘려야 한다.
-    static let minWidth: CGFloat = 548
+    static let minWidth: CGFloat = 560
 
     @State private var showStylePopover = false
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 14) {
-                Spacer(minLength: 0)
+            HStack(spacing: 2) {
                 viewControls
                 Spacer(minLength: 0)
-                iconButton("printer", help: "인쇄 (⌘P)\n현재 문서를 인쇄합니다.") { model.printDocument() }
+                fileControls
             }
-            .padding(.horizontal, 12)
+            .padding(.horizontal, 8)
             .frame(maxWidth: .infinity)
             .frame(height: 40)
 
-            Divider()
+            if model.showsAnnotationTools {
+                Divider()
 
-            HStack(spacing: 6) {
-                toolControls
-                Spacer(minLength: 8)
-                iconButton("magnifyingglass", help: "찾기 (⌘F)\n문서에서 글자를 검색합니다.", isOn: model.isFindPresented) {
-                    model.toggleFind()
+                HStack(spacing: 6) {
+                    toolControls
+                    Spacer(minLength: 8)
+                    iconButton("list.bullet.rectangle", help: "주석 목록\n주석을 검색하고 위치를 찾아 수정하거나 삭제합니다.", isOn: model.showsAnnotations) {
+                        model.showsAnnotations.toggle()
+                    }
                 }
+                .padding(.horizontal, 12)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .frame(height: 36)
             }
-            .padding(.horizontal, 12)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .frame(height: 36)
         }
         .background(.bar)
     }
 
-    // MARK: - 회전 / 페이지
+    // MARK: - 보기 / 페이지
 
+    @ViewBuilder
     private var viewControls: some View {
-        HStack(spacing: 6) {
-            iconButton("rotate.left", help: "왼쪽 회전\n현재 페이지 또는 선택한 페이지를 왼쪽으로 90° 돌립니다.") { model.rotateCurrentPage(left: true) }
-            iconButton("rotate.right", help: "오른쪽 회전\n현재 페이지 또는 선택한 페이지를 오른쪽으로 90° 돌립니다.") { model.rotateCurrentPage() }
-            iconButton("level", help: "기울기 맞추기\n글자가 있는 페이지를 찾아 기울어져 있으면 수평으로 돌립니다.") {
-                model.straightenSelectedPages()
-            }
-            .disabled(model.isStraightening)
-            iconButton("crop", help: "페이지 자르기\n현재 페이지에서 표시할 영역을 고릅니다.") {
-                if let index = model.selectedIndex { model.cropTarget = model.entries[index] }
-            }
-            iconButton("aspectratio", help: "페이지 크기 변경\n선택한 페이지의 용지 크기와 방향을 바꿉니다.") {
-                model.presentPageResize()
-            }
-            iconButton("drop", help: "워터마크\n여러 페이지에 워터마크 글자를 추가합니다.") {
-                model.decorationMode = .watermark
-            }
-            iconButton("number.square", help: "페이지 번호\n여러 페이지에 번호를 추가합니다.") {
-                model.decorationMode = .number
-            }
-            iconButton("list.bullet.rectangle", help: "주석 목록\n주석을 검색하고 위치를 찾아 수정하거나 삭제합니다.", isOn: model.showsAnnotations) {
-                model.showsAnnotations.toggle()
-            }
+        iconButton("sidebar.left", help: "왼쪽 패널\n페이지와 목차가 있는 왼쪽 패널을 닫거나 엽니다.", isOn: model.showsSidebar) {
+            model.setSidebar(!model.showsSidebar)
         }
+        iconButton("arrow.uturn.backward", help: "실행 취소 (⌘Z)\n마지막 편집을 되돌립니다.") { model.undo() }
+            .disabled(!model.canUndo)
+        iconButton("arrow.uturn.forward", help: "다시 실행 (⇧⌘Z)\n되돌린 편집을 다시 적용합니다.") { model.redo() }
+            .disabled(!model.canRedo)
+        separator
+        iconButton("rotate.left", help: "왼쪽 회전\n현재 페이지 또는 선택한 페이지를 왼쪽으로 90° 돌립니다.") { model.rotateCurrentPage(left: true) }
+        iconButton("rotate.right", help: "오른쪽 회전\n현재 페이지 또는 선택한 페이지를 오른쪽으로 90° 돌립니다.") { model.rotateCurrentPage() }
+        separator
+        iconButton("crop", help: "페이지 자르기\n현재 페이지에서 표시할 영역을 고릅니다.") {
+            if let index = model.selectedIndex { model.cropTarget = model.entries[index] }
+        }
+        iconButton("aspectratio", help: "페이지 크기 변경\n선택한 페이지의 용지 크기와 방향을 바꿉니다.") {
+            model.presentPageResize()
+        }
+        iconButton("level", help: "기울기 맞추기\n글자가 있는 페이지를 찾아 기울어져 있으면 수평으로 돌립니다.") {
+            model.straightenSelectedPages()
+        }
+        .disabled(model.isStraightening)
+        iconButton("drop", help: "워터마크\n여러 페이지에 워터마크 글자를 추가합니다.") {
+            model.decorationMode = .watermark
+        }
+        iconButton("number.square", help: "페이지 번호\n여러 페이지에 번호를 추가합니다.") {
+            model.decorationMode = .number
+        }
+        separator
+        iconButton("pencil.tip.crop.circle", help: "주석 도구\n텍스트, 도형, 형광펜, 서명 같은 도구를 아래에 펼치거나 접습니다.", isOn: model.showsAnnotationTools) {
+            model.toggleAnnotationTools()
+        }
+        iconButton("magnifyingglass", help: "찾기 (⌘F)\n문서에서 글자를 검색합니다.", isOn: model.isFindPresented) {
+            model.toggleFind()
+        }
+    }
+
+    // MARK: - 저장 / 내보내기
+
+    @ViewBuilder
+    private var fileControls: some View {
+        Menu {
+            Button("페이지를 이미지로 저장…") { model.exportPagesAsImages() }
+            Button("선택한 페이지를 PDF로 저장…") { model.exportPagesAsPDF() }
+            Button("PDF 자동 분할…") { NotificationCenter.default.post(name: .showPDFSplit, object: model) }
+        } label: {
+            Image(systemName: "square.and.arrow.up")
+                .font(.system(size: 14, weight: .regular))
+                .frame(width: 28, height: 26)
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .accessibilityLabel("내보내기")
+        .featureTooltip("내보내기\n페이지를 골라 JPG나 새 PDF로 저장하거나, 정한 페이지 수마다 나눕니다.")
+        iconButton("printer", help: "인쇄 (⌘P)\n현재 문서를 인쇄합니다.") { model.printDocument() }
+        iconButton("square.and.arrow.down", help: "저장 (⌘S)\n편집한 문서를 새 이름으로 저장하거나 원본에 덮어씁니다.") { model.save() }
+            .disabled(!model.canSave)
+    }
+
+    private var separator: some View {
+        Divider()
+            .frame(height: 18)
+            .padding(.horizontal, 2)
     }
 
     // MARK: - 텍스트 / 손글씨
@@ -185,6 +227,8 @@ struct ToolbarIconButton: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        // 설명의 첫 줄이 단추 이름이다.
+        .accessibilityLabel(help.components(separatedBy: "\n")[0])
         .featureTooltip(help)
     }
 }
