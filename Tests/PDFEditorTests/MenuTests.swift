@@ -35,6 +35,12 @@ final class MenuTests: XCTestCase {
         try press("9")
         XCTAssertTrue(model.isFitToWindow)
         XCTAssertEqual(try viewItem("창 너비에 맞추기").state, .on)
+        try press("\\")
+        XCTAssertEqual(model.fit, .page)
+        XCTAssertEqual(try viewItem("창 너비에 맞추기").state, .off)
+        XCTAssertEqual(try viewItem("페이지 전체를 창에 맞추기").state, .on)
+        try press("\\")
+        XCTAssertTrue(model.isFitToWindow)
     }
 
     func testZoomStopsAtLimits() throws {
@@ -77,9 +83,9 @@ final class MenuTests: XCTestCase {
 
     func testViewMenuIsDisabledWithoutDocument() throws {
         coordinator.newTab(in: nil)
-        for title in ["확대", "축소", "실제 크기", "창 너비에 맞추기"] { XCTAssertFalse(try viewItem(title).isEnabled, title) }
+        for title in ["확대", "축소", "실제 크기", "창 너비에 맞추기", "페이지 전체를 창에 맞추기", "맞춤 방식 바꾸기", "두 쪽 보기", "왼쪽 패널 보기"] { XCTAssertFalse(try viewItem(title).isEnabled, title) }
         coordinator.newDocument(in: windows.first)
-        for title in ["확대", "축소", "실제 크기", "창 너비에 맞추기"] { XCTAssertTrue(try viewItem(title).isEnabled, title) }
+        for title in ["확대", "축소", "실제 크기", "창 너비에 맞추기", "페이지 전체를 창에 맞추기", "맞춤 방식 바꾸기", "두 쪽 보기", "왼쪽 패널 보기"] { XCTAssertTrue(try viewItem(title).isEnabled, title) }
     }
 
     func testRecentMenuOpensFiles() throws {

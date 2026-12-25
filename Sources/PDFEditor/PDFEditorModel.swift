@@ -78,6 +78,16 @@ enum PagePlacement {
     case up, down, first, last
 }
 
+/// 창 크기에 맞춰 배율을 자동으로 정하는 방식
+enum PageFit {
+    /// 사용자가 정한 배율을 그대로 쓴다.
+    case none
+    /// 가장 넓은 페이지가 창 너비를 채운다.
+    case width
+    /// 페이지 전체가 창 안에 보인다.
+    case page
+}
+
 /// 편집 동작과 고유 기록 번호를 보관한다.
 struct EditRecord {
     let id = UUID()
@@ -210,18 +220,48 @@ final class PDFEditorModel {
     @ObservationIgnored private var findTask: Task<Void, Never>?
     /// 0부터 시작하는 현재 일치 위치. 일치가 없으면 0.
     private(set) var findMatchPosition = 0
-    @ObservationIgnored private var findMatches: [PDFSelection] = []
+    @ObservationIgnored private var findMatches: [FindMatch] = []
+    /// 글자 정보가 없는 페이지를 읽는 동안 찾기 막대에 보여 줄 문구
+    private(set) var searchProgress: String?
+    /// 찾는 중에 다음/이전 찾기를 눌렀는가. 찾기가 끝나면 첫 결과를 바로 보여 준다.
+    @ObservationIgnored private var revealsWhenFound = false
+    /// 문자 인식으로 읽은 페이지. 다시 읽는 데 오래 걸리므로 문서가 열려 있는 동안 남겨 둔다.
+    @ObservationIgnored private var recognizedPages: [PageEntry.ID: RecognizedPage] = [:]
+
+    /// 찾은 자리. 글자 정보가 있는 페이지는 `selection`, 문자 인식으로 읽은 페이지는 `areas`(페이지 좌표)를 쓴다.
+    private struct FindMatch {
+        let page: PDFPage
+        var selection: PDFSelection?
+        var areas: [CGRect] = []
+    }
+
+    /// 페이지의 인식 결과와 그때의 페이지 상태
+    private struct RecognizedPage {
+        weak var page: PDFPage?
+        let rotation: Int
+        let crop: CGRect
+        let task: Task<RecognizedText, Never>
+    }
     /// 현재 일치를 화면에 보여 준 뒤인가. 입력 중에는 아직 아니다.
     @ObservationIgnored private var findDidReveal = false
     /// PDFView의 현재 배율 (1.0 = 100%)
     private(set) var scaleFactor: CGFloat = 1
-    /// 창 너비에 맞춰 자동으로 채우는 보기 중인가 (기본값)
-    private(set) var isFitToWindow = true
-    @ObservationIgnored private var lastFitViewWidth: CGFloat = 0
+    /// 창에 맞추는 방식. 문서를 열면 너비 맞춤으로 시작한다.
+    private(set) var fit = PageFit.width
+    /// 창 너비에 맞춰 자동으로 채우는 보기 중인가
+    var isFitToWindow: Bool { fit == .width }
+    /// 맞춤 단추를 다음에 누르면 페이지 맞춤이 되는가. 직접 확대해도 마지막에 고른 맞춤의 다음 차례를 지킨다.
+    private(set) var isNextFitPage = true
+    /// 두 페이지를 나란히 보여 주는가
+    private(set) var isTwoPage = false
+    @ObservationIgnored private var lastFitViewSize = CGSize.zero
     @ObservationIgnored private var fitScale: CGFloat = 0
-    @ObservationIgnored private weak var fittedPage: PDFPage?
-    @ObservationIgnored private var pageFitTask: Task<Void, Never>?
     @ObservationIgnored private var needsInitialFit = false
+
+    /// 왼쪽 패널을 보여 주는가
+    private(set) var showsSidebar = true
+    /// 주석 도구 막대를 펼쳤는가
+    private(set) var showsAnnotationTools = false
 
     /// 뷰가 창에 연결되면 첫 페이지를 화면에 맞춘다.
     func prepareInitialDisplay() {
@@ -230,7 +270,15 @@ final class PDFEditorModel {
         needsInitialFit = false
         pdfView.layoutDocumentView()
         pdfView.go(to: first.page)
-        if isFitToWindow { applyFitScale(force: true, pageOverride: first.page) }
+        applyFitScale(force: true)
+        // 본문을 누르지 않아도 방향키와 PageUp·PageDown이 바로 듣게 한다.
+        focusDocument()
+    }
+
+    /// 키 입력을 본문이 받게 한다.
+    func focusDocument() {
+        guard document != nil else { return }
+        pdfView.window?.makeFirstResponder(pdfView)
     }
     /// 글자 기울기를 맞추는 중인가. 그동안 같은 버튼을 다시 누르지 못하게 한다.
     private(set) var isStraightening = false
@@ -308,7 +356,7 @@ final class PDFEditorModel {
 
     deinit {
         // 알림을 기다리는 작업이 pdfView와 문서를 붙잡고 있으므로 탭을 닫을 때 끝낸다.
-        for task in [pageChangeTask, scaleChangeTask, frameChangeTask, pageFitTask, findTask, recoveryTask] { task?.cancel() }
+        for task in [pageChangeTask, scaleChangeTask, frameChangeTask, findTask, recoveryTask] { task?.cancel() }
         for task in formTasks { task.cancel() }
     }
 
@@ -325,7 +373,7 @@ final class PDFEditorModel {
         configureAnnotationCallbacks()
         observeFormEditing()
         pdfView.onBoundsLayout = { [weak self] in
-            guard let self, self.isFitToWindow, !self.applyingFit else { return }
+            guard let self, self.fit != .none, !self.applyingFit else { return }
             self.prepareInitialDisplay()
             self.applyFitScale()
         }
@@ -346,7 +394,7 @@ final class PDFEditorModel {
         // 창·스플릿 크기가 바뀌면 보고 있는 페이지에 다시 맞춘다.
         frameChangeTask = Task { [weak self] in
             for await _ in NotificationCenter.default.notifications(named: NSView.frameDidChangeNotification, object: pdfView) {
-                guard let self, self.isFitToWindow, !self.applyingFit else { continue }
+                guard let self, self.fit != .none, !self.applyingFit else { continue }
                 self.applyFitScale()
             }
         }
@@ -459,7 +507,7 @@ final class PDFEditorModel {
     /// 맞춤 적용으로 생긴 알림(조금 늦게 도착하는 경우 포함)은 무시한다.
     private func pdfScaleChanged() {
         let newScale = pdfView.scaleFactor
-        if isFitToWindow, !applyingFit {
+        if fit != .none, !applyingFit {
             if abs(newScale - fitScale) > 0.0001, fitScale > 0 {
                 // PDFKit 배치 과정에서 바뀐 배율을 다음 화면 주기에 복원한다.
                 Task { @MainActor [weak self] in
@@ -468,16 +516,6 @@ final class PDFEditorModel {
                 }
             }
             return
-        }
-        if applyingFit {
-            scaleFactor = newScale
-            return
-        }
-        if isFitToWindow, abs(newScale - scaleFactor) < 0.015 {
-            return
-        }
-        if isFitToWindow {
-            isFitToWindow = false
         }
         scaleFactor = newScale
     }
@@ -540,14 +578,15 @@ final class PDFEditorModel {
         recoveredDirty = recovering
         self.protection = protection
         passwordChange = nil
-        lastFitViewWidth = 0
+        lastFitViewSize = .zero
         fitScale = 0
-        findTask?.cancel()
-        isSearching = false
+        stopSearching()
+        recognizedPages = [:]
         findMatches = []
         findMatchCount = 0
         findMatchPosition = 0
         findQuery = ""
+        pdfView.showRecognizedMatches([], current: nil)
         document = doc
         needsInitialFit = true
         fileURL = url
@@ -570,6 +609,8 @@ final class PDFEditorModel {
         pdfView.allowsAnnotationEditing = doc.allowsCommenting
         captureFormBaseline()
         AnnotationFactory.prepareScreenDrawing(in: doc)
+        setTwoPage(false)
+        showsSidebar = true
         pdfView.document = doc
         pdfView.prepareScreenStrokes()
         // 문서를 열 때는 항상 화면을 꽉 채우는 맞춤 보기로 시작한다.
@@ -578,7 +619,7 @@ final class PDFEditorModel {
         Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(120))
             // 그 사이 사용자가 직접 배율을 바꿨다면 건드리지 않는다.
-            if self?.isFitToWindow == true { self?.fitToWindow() }
+            if self?.fit == .width { self?.fitToWindow() }
         }
         if let first = entries.first {
             selectedID = first.id
@@ -637,17 +678,12 @@ final class PDFEditorModel {
 
     /// 현재 페이지 변경을 썸네일 선택과 맞춤 상태에 반영한다.
     private func pdfPageChanged() {
-        if isFitToWindow, let page = pdfView.currentPage, page !== fittedPage {
-            pageFitTask?.cancel()
-            pageFitTask = Task { @MainActor [weak self] in
-                try? await Task.sleep(for: .milliseconds(150))
-                guard !Task.isCancelled, let self, self.isFitToWindow else { return }
-                self.applyFitScale(force: true)
-            }
-        }
         guard .now >= ignorePageChangesUntil else { return }
         guard let page = pdfView.currentPage,
-              let entry = entries.first(where: { $0.page === page }) else { return }
+              let index = entries.firstIndex(where: { $0.page === page }) else { return }
+        // 두 쪽 보기에서 오른쪽 쪽을 골라 보는 동안, 같은 줄의 왼쪽 쪽으로 바뀌지 않게 한다.
+        if isTwoPage, let selectedIndex, selectedIndex / 2 == index / 2 { return }
+        let entry = entries[index]
         // 여러 장을 고른 채 그중 한 장을 보고 있으면 선택을 유지한다.
         if selectedIDs.contains(entry.id) {
             selectedID = entry.id
@@ -1124,9 +1160,7 @@ final class PDFEditorModel {
         }
 
         pdfView.layoutDocumentView()
-        if isFitToWindow {
-            applyFitScale(force: true)
-        }
+        applyFitScale(force: true)
         // 지워진 페이지는 선택에서 빼고, 보여 줄 페이지가 선택 밖이면 그 페이지만 고른다.
         selectedIDs.formIntersection(Set(entries.map(\.id)))
         if let focus = result.focus {
@@ -1279,6 +1313,9 @@ final class PDFEditorModel {
         userSelected(entries[index].id)
     }
 
+    /// 화면에 있는 썸네일 목록
+    @ObservationIgnored weak var thumbnailTable: NSTableView?
+
     private static let zoomSteps: [CGFloat] = [0.1, 0.25, 0.5, 0.75, 1, 1.25, 1.5, 2, 3, 4, 6, 8]
 
     func zoomIn() {
@@ -1315,16 +1352,78 @@ final class PDFEditorModel {
 
     private func setScale(_ scale: CGFloat) {
         pdfView.autoScales = false
-        isFitToWindow = false
+        fit = .none
         pdfView.scaleFactor = min(max(scale, pdfView.minScaleFactor), pdfView.maxScaleFactor)
         scaleFactor = pdfView.scaleFactor
     }
 
-    /// 창 너비에 맞춰 자동으로 배율을 조절한다.
-    /// 페이지마다 크기가 달라도, 지금 보고 있는 페이지가 창을 꽉 채우도록 맞춘다.
+    /// 가장 넓은 페이지가 창 너비를 채우도록 맞춘다. 모든 페이지가 같은 배율이라 좁은 페이지는 그만큼 좁게 보인다.
     func fitToWindow() {
-        isFitToWindow = true
+        fit = .width
+        isNextFitPage = true
         applyFitScale(force: true)
+    }
+
+    /// 보고 있는 페이지 전체가 창 안에 들어오게 하고, 그 페이지의 맨 위로 옮긴다.
+    /// 스크롤해도 배율은 그대로이고, 창 크기가 바뀌면 그때 보던 페이지에 다시 맞춘다.
+    func fitToPage() {
+        fit = .page
+        isNextFitPage = false
+        applyFitScale(force: true)
+        guard let selectedIndex else { return }
+        ignorePageChangesUntil = .now + .milliseconds(400)
+        pdfView.go(to: entries[selectedIndex].page)
+    }
+
+    /// 페이지 맞춤과 너비 맞춤을 번갈아 적용한다.
+    func toggleFit() {
+        if isNextFitPage {
+            fitToPage()
+        }
+        else {
+            fitToWindow()
+        }
+    }
+
+    /// 1-2쪽, 3-4쪽처럼 두 페이지를 나란히 보여 주거나 한 쪽씩 보여 준다.
+    func setTwoPage(_ isOn: Bool) {
+        guard isOn != isTwoPage else { return }
+        isTwoPage = isOn
+        let page = selectedIndex.map { entries[$0].page }
+        ignorePageChangesUntil = .now + .milliseconds(400)
+        pdfView.displaysAsBook = false
+        pdfView.displayMode = isOn ? .twoUpContinuous : .singlePageContinuous
+        pdfView.layoutDocumentView()
+        applyFitScale(force: true)
+        if let page { pdfView.go(to: page) }
+    }
+
+    /// 앞(-1)이나 뒤(1)로 한 페이지 넘긴다. 두 쪽 보기에서는 한 줄씩 넘기고, 처음이나 끝이면 그대로 있는다.
+    func turnPage(_ direction: Int) {
+        guard let selectedIndex else { return }
+        let columns = isTwoPage ? 2 : 1
+        let target = (selectedIndex / columns + direction) * columns
+        guard entries.indices.contains(target) else { return }
+        let entry = entries[target]
+        selectedID = entry.id
+        selectedIDs = [entry.id]
+        ignorePageChangesUntil = .now + .milliseconds(400)
+        pdfView.go(to: entry.page)
+    }
+
+    /// 본문의 PageUp과 PageDown을 페이지 넘기기로 쓰는가. 아니면 한 화면씩 스크롤한다.
+    var turnsPageWithPageKeys: Bool { fit == .page }
+
+    /// 왼쪽 패널을 열거나 닫는다. 닫힌 패널에 키 입력이 남지 않도록 본문으로 돌려준다.
+    func setSidebar(_ isShown: Bool) {
+        showsSidebar = isShown
+        if !isShown { focusDocument() }
+    }
+
+    /// 주석 도구 막대를 펼치거나 접는다. 접으면 쓰던 도구도 끈다.
+    func toggleAnnotationTools() {
+        showsAnnotationTools.toggle()
+        if !showsAnnotationTools { setTool(.select) }
     }
 
     /// 가장 많은 페이지가 쓰는 가로 길이. 일반 용지보다 훨씬 큰 스캔(픽셀을 pt로 저장)은 제외한다.
@@ -1354,47 +1453,48 @@ final class PDFEditorModel {
         return page.rotation % 180 != 0 ? box.height : box.width
     }
 
-    private func displayWidth(of page: PDFPage) -> CGFloat {
-        let box = page.bounds(for: .cropBox)
-        return page.rotation % 180 != 0 ? box.height : box.width
-    }
+    /// 맞춤 모드일 때 창에 맞는 배율을 적용한다. 페이지마다 배율이 달라지지 않도록 가장 넓은 줄을 기준으로 삼는다.
+    private func applyFitScale(force: Bool = false) {
+        guard fit != .none, !applyingFit, pdfView.scaleFactor > 0 else { return }
+        guard let page = selectedIndex.map({ entries[$0].page }) ?? pdfView.currentPage ?? document?.page(at: 0) else { return }
+        let viewport = pdfView.bounds.size
+        guard viewport.width > 20, viewport.height > 20 else { return }
+        guard force || abs(viewport.width - lastFitViewSize.width) > 0.5
+                || (fit == .page && abs(viewport.height - lastFitViewSize.height) > 0.5) else { return }
 
-    /// 맞춤 모드일 때, 현재 페이지 너비가 창 너비와 같아지도록 배율을 적용한다.
-    private func applyFitScale(force: Bool = false, pageOverride: PDFPage? = nil) {
-        guard isFitToWindow, !applyingFit else { return }
-        guard let page = pageOverride ?? pdfView.currentPage ?? document?.page(at: 0) else { return }
-        let currentWidth = displayWidth(of: page)
-        guard currentWidth > 0 else { return }
-
-        // 현재 페이지의 회전된 너비를 기준으로 맞춘다.
-        let viewport = pdfView.bounds.width
-        guard viewport > 20, force || abs(viewport - lastFitViewWidth) > 0.5 else { return }
-        let margins = pdfView.pageBreakMargins
+        // 쪽 사이 여백까지 포함한 한 줄의 크기를 100% 배율로 바꾼 값. 너비는 가장 넓은 줄의 너비다.
+        let shown = pdfView.rowSize(for: page)
+        let row = CGSize(width: shown.width / pdfView.scaleFactor, height: shown.height / pdfView.scaleFactor)
         let scrollerWidth = NSScroller.scrollerWidth(for: .regular, scrollerStyle: .legacy)
-        let available = viewport - (pdfView.displaysPageBreaks ? margins.left + margins.right : 0) - scrollerWidth - 2
-        guard available > 0, available.isFinite else { return }
-        let scale = min(max(available / currentWidth, pdfView.minScaleFactor), pdfView.maxScaleFactor)
-        fittedPage = page
-        lastFitViewWidth = viewport
+        let available = viewport.width - scrollerWidth - 2
+        guard available > 0, row.width > 0, row.height > 0, row.width.isFinite, row.height.isFinite else { return }
+        var scale = available / row.width
+        if fit == .page { scale = min(scale, (viewport.height - 2) / row.height) }
+        scale = min(max(scale, pdfView.minScaleFactor), pdfView.maxScaleFactor)
+        lastFitViewSize = viewport
         fitScale = scale
-        guard abs(pdfView.scaleFactor - scale) > 0.0001 else {
-            scaleFactor = pdfView.scaleFactor
-            return
-        }
 
         applyingFit = true
+        defer { applyingFit = false }
         // PDFKit은 화면 가운데를 기준으로 배율을 바꿔 위쪽이 밀려난다. 첫 페이지 맨 위를 보던 중이면 그대로 둔다.
         // 여러 쪽이 함께 보이면 PDFKit의 현재 페이지는 화면 가운데 페이지이므로 고른 페이지로 판단한다.
         let staysAtTop = (selectedIndex ?? 0) == 0 && isAtTop
-        pdfView.autoScales = false
-        pdfView.scaleFactor = scale
-        if staysAtTop, let content = pdfView.documentView {
+        let isRescaled = abs(pdfView.scaleFactor - scale) > 0.0001
+        if isRescaled {
+            pdfView.autoScales = false
+            pdfView.scaleFactor = scale
             pdfView.layoutDocumentView()
+        }
+        // 주석을 넣는 것처럼 배율이 그대로인 편집에서는 보던 자리를 옮기지 않는다.
+        if fit == .page, isRescaled {
+            ignorePageChangesUntil = .now + .milliseconds(400)
+            pdfView.go(to: page)
+        }
+        else if fit == .width, staysAtTop, let content = pdfView.documentView {
             let visible = content.visibleRect
             content.scroll(CGPoint(x: visible.minX, y: content.isFlipped ? 0 : content.bounds.maxY - visible.height))
         }
         scaleFactor = pdfView.scaleFactor
-        applyingFit = false
     }
 
     /// 문서의 맨 위가 보이는가. 맨 위에는 쪽 사이 여백이 조금 있다.
@@ -1584,6 +1684,20 @@ final class PDFEditorModel {
         }
         pdfView.onShape = { [weak self] page, kind, start, end in
             self?.addShape(kind, on: page, from: start, to: end)
+        }
+        pdfView.onTurnPage = { [weak self] direction in
+            self?.turnPage(direction)
+        }
+        pdfView.turnsPageWithPageKeys = { [weak self] in
+            self?.turnsPageWithPageKeys == true
+        }
+        pdfView.usesPageKeys = { [weak self] table in
+            // 썸네일 목록에서는 본문을 넘기고, 목차와 주석 목록에서는 목록을 스크롤한다.
+            guard let self, let sidebar = self.thumbnailTable else { return true }
+            return table !== sidebar
+        }
+        pdfView.onCopyRestricted = { [weak self] in
+            self?.showError("이 PDF는 작성자가 내용 복사를 제한했습니다.")
         }
         pdfView.onCancelTool = { [weak self] in
             self?.setTool(.select)
@@ -1845,22 +1959,34 @@ final class PDFEditorModel {
     }
 
     func closeFind() {
-        findTask?.cancel()
-        isSearching = false
+        stopSearching()
         isFindPresented = false
         findDidReveal = false
         pdfView.highlightedSelections = nil
+        pdfView.showRecognizedMatches([], current: nil)
+        focusDocument()
+    }
+
+    private func stopSearching() {
+        findTask?.cancel()
+        isSearching = false
+        searchProgress = nil
+        revealsWhenFound = false
     }
 
     func updateFindQuery(_ query: String) {
+        // 찾기 막대가 열리며 같은 검색어를 다시 알려 줘도, 진행 중인 찾기와 기다리는 Return을 그대로 둔다.
+        guard query != findQuery else { return }
         findQuery = query
         findDidReveal = false
+        revealsWhenFound = false
         refreshFindMatches(resetIndex: true, reveal: false)
     }
 
     func findNext() {
         guard document != nil else { return }
         if !isFindPresented { presentFind() }
+        if isSearching { revealsWhenFound = true }
         guard !findMatches.isEmpty else { return }
         if findDidReveal {
             findMatchPosition = (findMatchPosition + 1) % findMatches.count
@@ -1871,6 +1997,7 @@ final class PDFEditorModel {
     func findPrevious() {
         guard document != nil else { return }
         if !isFindPresented { presentFind() }
+        if isSearching { revealsWhenFound = true }
         guard !findMatches.isEmpty else { return }
         if findDidReveal {
             findMatchPosition = (findMatchPosition - 1 + findMatches.count) % findMatches.count
@@ -1886,9 +2013,12 @@ final class PDFEditorModel {
     /// 입력 중에는 개수와 표시만 갱신한다. 페이지로 이동하면 검색 칸의 글자 입력이 끊긴다.
     private func refreshFindMatches(resetIndex: Bool, reveal: Bool) {
         findTask?.cancel()
+        searchProgress = nil
+        pdfView.showRecognizedMatches([], current: nil)
         let query = findQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let document, !query.isEmpty else {
             isSearching = false
+            revealsWhenFound = false
             findMatches = []
             findMatchCount = 0
             findMatchPosition = 0
@@ -1904,20 +2034,68 @@ final class PDFEditorModel {
             // 입력이 이어지면 앞선 검색은 취소한다.
             try? await Task.sleep(for: .milliseconds(180))
             guard !Task.isCancelled, let self else { return }
-            var matches: [PDFSelection] = []
-            for index in 0..<document.pageCount {
+            var matches: [FindMatch] = []
+            let entries = self.entries
+            for (index, entry) in entries.enumerated() {
                 guard !Task.isCancelled, self.document === document else { return }
-                if let page = document.page(at: index) {
-                    matches += PDFTextSearch.selections(on: page, query: query)
+                let page = entry.page
+                if Self.hasText(page) {
+                    matches += PDFTextSearch.selections(on: page, query: query).map { FindMatch(page: page, selection: $0) }
+                }
+                else {
+                    self.searchProgress = "글자 읽는 중 \(index + 1)/\(entries.count)"
+                    let recognized = await self.recognizedText(of: entry)
+                    guard !Task.isCancelled else { return }
+                    matches += PDFTextSearch.ranges(in: recognized.text, query: query).map { range in
+                        FindMatch(page: page, areas: recognized.areas(of: range).map { Self.pageRect($0, on: page) })
+                    }
                 }
                 // PDFKit 객체는 주 스레드에서 다루고 페이지 사이에 화면 갱신을 허용한다.
                 await Task.yield()
             }
             guard !Task.isCancelled, self.document === document else { return }
             self.isSearching = false
+            self.searchProgress = nil
             self.findMatches = matches
-            self.publishFindMatches(resetIndex: resetIndex, reveal: reveal)
+            self.publishFindMatches(resetIndex: resetIndex, reveal: reveal || self.revealsWhenFound)
+            self.revealsWhenFound = false
         }
+    }
+
+    private static func hasText(_ page: PDFPage) -> Bool {
+        page.string?.contains { !$0.isWhitespace } == true
+    }
+
+    /// 화면 방향의 0~1 영역을 페이지 좌표로 바꾼다.
+    private static func pageRect(_ unit: CGRect, on page: PDFPage) -> CGRect {
+        let first = page.pagePoint(displayedUnit: CGPoint(x: unit.minX, y: unit.minY))
+        let second = page.pagePoint(displayedUnit: CGPoint(x: unit.maxX, y: unit.maxY))
+        return CGRect(x: min(first.x, second.x), y: min(first.y, second.y), width: abs(first.x - second.x), height: abs(first.y - second.y))
+    }
+
+    /// 글자 정보가 없는 페이지의 그림에서 글자를 읽는다. 편집하며 넣은 주석은 읽지 않는다.
+    /// 검색어가 바뀌어 찾기를 다시 시작해도 읽던 결과를 이어서 쓴다.
+    private func recognizedText(of entry: PageEntry) async -> RecognizedText {
+        let page = entry.page
+        let crop = page.bounds(for: .cropBox)
+        if let known = recognizedPages[entry.id], known.page === page, known.rotation == page.rotation, known.crop == crop {
+            return await known.task.value
+        }
+        // PDFKit은 주 스레드에서 그리고, 오래 걸리는 인식만 다른 스레드에서 한다.
+        let size = page.displayedSize
+        let image = PageDeskew.render(page, scale: PageRecognition.imageSide / max(size.width, size.height, 1), includesAnnotations: false)
+        let task = Task.detached(priority: .userInitiated) {
+            image.flatMap { PageRecognition.recognize($0) } ?? RecognizedText()
+        }
+        recognizedPages[entry.id] = RecognizedPage(page: page, rotation: page.rotation, crop: crop, task: task)
+        return await task.value
+    }
+
+    /// 문자 인식으로 찾은 자리를 화면에 표시한다. 글자를 고를 수 없는 페이지라 직접 그린다.
+    private func showRecognizedMatches() {
+        let current = findDidReveal && findMatches.indices.contains(findMatchPosition) ? findMatches[findMatchPosition] : nil
+        pdfView.showRecognizedMatches(findMatches.flatMap { match in match.areas.map { (match.page, $0) } },
+                                      current: current.map { match in match.areas.map { (match.page, $0) } })
     }
 
     private func publishFindMatches(resetIndex: Bool, reveal: Bool) {
@@ -1931,7 +2109,8 @@ final class PDFEditorModel {
         if resetIndex || findMatchPosition >= findMatches.count {
             findMatchPosition = 0
         }
-        pdfView.highlightedSelections = findMatches.compactMap { $0.copy() as? PDFSelection }
+        pdfView.highlightedSelections = findMatches.compactMap { $0.selection?.copy() as? PDFSelection }
+        showRecognizedMatches()
         if reveal {
             revealFindMatch()
         }
@@ -1939,10 +2118,18 @@ final class PDFEditorModel {
 
     private func revealFindMatch() {
         guard findMatches.indices.contains(findMatchPosition) else { return }
-        let match = (findMatches[findMatchPosition].copy() as? PDFSelection) ?? findMatches[findMatchPosition]
+        let match = findMatches[findMatchPosition]
         findDidReveal = true
-        pdfView.setCurrentSelection(match, animate: true)
-        pdfView.go(to: match)
+        if let found = match.selection {
+            let selection = (found.copy() as? PDFSelection) ?? found
+            pdfView.setCurrentSelection(selection, animate: true)
+            pdfView.go(to: selection)
+        }
+        else {
+            pdfView.clearSelection()
+            pdfView.go(to: match.areas.reduce(CGRect.null) { $0.union($1) }, on: match.page)
+        }
+        showRecognizedMatches()
         findFocusToken += 1
     }
 

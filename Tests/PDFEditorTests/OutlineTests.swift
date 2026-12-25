@@ -274,7 +274,7 @@ final class OutlineTests: XCTestCase {
         // 좁은 창에서 주석 목록을 열면 창이 넓어지고, 닫으면 다시 좁힐 수 있다.
         model.showsAnnotations = true
         settle(0.4)
-        XCTAssertGreaterThanOrEqual(window.contentLayoutRect.width, 890)
+        XCTAssertGreaterThanOrEqual(window.contentLayoutRect.width, 902)
         XCTAssertGreaterThanOrEqual(widths()[1], DetailToolbar.minWidth)
         XCTAssertLessThanOrEqual(split.frame.width, window.contentLayoutRect.width + 1)
         model.showsAnnotations = false
@@ -288,16 +288,22 @@ final class OutlineTests: XCTestCase {
     /// 툴바에 버튼을 추가하고 최소 너비를 늘리지 않으면 실패한다.
     func testToolbarFitsMinimumWidth() throws {
         _ = try open(pages: 1)
-        let size = NSHostingController(rootView: DetailToolbar(model: model)).sizeThatFits(in: CGSize(width: 0, height: 200))
-        XCTAssertLessThanOrEqual(size.width, DetailToolbar.minWidth)
+        for _ in 0..<2 {
+            let size = NSHostingController(rootView: DetailToolbar(model: model)).sizeThatFits(in: CGSize(width: 0, height: 200))
+            XCTAssertLessThanOrEqual(size.width, DetailToolbar.minWidth, "주석 도구 \(model.showsAnnotationTools)")
+            model.toggleAnnotationTools()
+        }
     }
 
     /// 하단 확대/축소 바는 창을 가장 좁혀도 슬라이더까지 모두 들어가야 한다.
     func testZoomBarFitsMinimumWidth() throws {
         _ = try open(pages: 1)
-        let size = NSHostingController(rootView: ZoomBar(model: model)).sizeThatFits(in: CGSize(width: 0, height: 200))
-        XCTAssertGreaterThan(size.width, 0)
-        XCTAssertLessThanOrEqual(size.width, DetailToolbar.minWidth)
+        for showsSidebar in [true, false] {
+            model.setSidebar(showsSidebar)
+            let size = NSHostingController(rootView: ZoomBar(model: model)).sizeThatFits(in: CGSize(width: 0, height: 200))
+            XCTAssertGreaterThan(size.width, 0)
+            XCTAssertLessThanOrEqual(size.width, DetailToolbar.minWidth)
+        }
     }
 
     // MARK: - 도우미

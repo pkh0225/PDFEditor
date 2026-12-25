@@ -24,13 +24,19 @@ struct LeftSidebar: View {
                 ThumbnailSidebar(model: model)
             }
             Divider()
-            PageNumberBar(model: model)
+            // 패널을 닫으면 아래쪽 바에서 보여 준다.
+            if model.showsSidebar {
+                PageNumberField(model: model)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 34)
+            }
         }
     }
 }
 
-/// 왼쪽 패널 맨 아래에서 현재 페이지 번호를 보여 주고, 번호를 입력해 이동하는 칸
-private struct PageNumberBar: View {
+/// 현재 페이지 번호를 보여 주고, 번호를 입력해 이동하는 칸.
+/// 왼쪽 패널 맨 아래에 두고, 패널을 닫으면 아래쪽 바에서 보여 준다.
+struct PageNumberField: View {
     /// 화면과 기능에서 사용하는 PDF 편집 상태다.
     let model: PDFEditorModel
     @State private var pageText = ""
@@ -48,9 +54,8 @@ private struct PageNumberBar: View {
                 .monospacedDigit()
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
+                .fixedSize()
         }
-        .frame(maxWidth: .infinity)
-        .frame(height: 34)
         .onChange(of: model.selectedIndex, initial: true) { _, newValue in
             pageText = newValue.map { String($0 + 1) } ?? ""
         }
@@ -62,8 +67,8 @@ private struct PageNumberBar: View {
         }
         // 입력값 대신 실제 현재 페이지로 되돌려 표시
         pageText = model.selectedIndex.map { String($0 + 1) } ?? ""
-        // 칸에서 커서를 빼, 이어서 누른 ⌘Z가 문서 편집을 취소하게 한다.
-        model.pdfView.window?.makeFirstResponder(nil)
+        // 본문으로 돌아가, 이어서 누른 ⌘Z와 방향키가 문서에 듣게 한다.
+        model.focusDocument()
     }
 }
 

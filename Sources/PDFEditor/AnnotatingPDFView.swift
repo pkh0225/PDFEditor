@@ -77,6 +77,14 @@ final class AnnotatingPDFView: PDFView {
     /// Esc로 그리기 도구를 끌 때. 툴바 선택 상태도 기본 도구로 되돌린다.
     var onCancelTool: (() -> Void)?
     var onDeleteAnnotation: ((PDFAnnotation, PDFPage) -> Void)?
+    /// 앞(-1)이나 뒤(1) 페이지로 넘길 때
+    var onTurnPage: ((Int) -> Void)?
+    /// PageUp과 PageDown으로 페이지를 넘기는가. 아니면 한 화면씩 스크롤한다.
+    var turnsPageWithPageKeys: (() -> Bool)?
+    /// 이 목록이 PageUp과 PageDown을 스스로 쓰는가.
+    var usesPageKeys: ((NSTableView) -> Bool)?
+    /// 복사가 제한된 문서에서 복사하려 할 때
+    var onCopyRestricted: (() -> Void)?
     /// 뷰 크기가 잡힐 때마다. 처음 레이아웃에서 화면 맞춤을 적용하는 데 쓴다.
     var onBoundsLayout: (() -> Void)?
     private var layoutRefreshScheduled = false
@@ -100,8 +108,19 @@ final class AnnotatingPDFView: PDFView {
     }
     private var drag: Drag?
     private var editStart: AnnotationSnapshot?
-    /// 툴바가 포커스를 가져가도 Esc로 그리기 도구를 끌 수 있게 한다.
-    private var escapeMonitor: Any?
+    /// 툴바나 목록이 포커스를 가져가도 Esc로 그리기 도구를 끄고, PageUp·PageDown으로 본문을 넘길 수 있게 한다.
+    private var keyMonitor: Any?
+
+    /// 문자 인식으로 찾은 자리(페이지 좌표). 문서에는 넣지 않고 화면에만 그린다.
+    private(set) var recognizedMatches: [(page: PDFPage, area: CGRect)] = []
+    fileprivate private(set) var currentRecognizedMatch: [(page: PDFPage, area: CGRect)] = []
+
+    func showRecognizedMatches(_ matches: [(PDFPage, CGRect)], current: [(PDFPage, CGRect)]?) {
+        recognizedMatches = matches.map { (page: $0.0, area: $0.1) }
+        currentRecognizedMatch = (current ?? []).map { (page: $0.0, area: $0.1) }
+        startStrokeObservation()
+        refreshStrokeOverlay()
+    }
 
     // MARK: - 선택
 
@@ -356,6 +375,10 @@ final class AnnotatingPDFView: PDFView {
     /// 선택된 본문을 클립보드에 복사한다. 선택 도구에서 드래그한 글자는 ⌘C로도 복사된다.
     func copySelectedText() -> Bool {
         guard let text = currentSelection?.string, !text.isEmpty else { return false }
+        guard document?.allowsCopying != false else {
+            onCopyRestricted?()
+            return true
+        }
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(text, forType: .string)
         return true
@@ -406,14 +429,51 @@ final class AnnotatingPDFView: PDFView {
             cancelActiveTool()
             return
         }
+        if event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty {
+            // 왼쪽(123)·오른쪽(124) 방향키: 옆으로 스크롤할 것이 없으면 페이지를 넘긴다.
+            if event.keyCode == 123 || event.keyCode == 124, !canScrollHorizontally {
+                onTurnPage?(event.keyCode == 123 ? -1 : 1)
+                return
+            }
+            if let direction = Self.pageKeyDirection(event), turnsPageWithPageKeys?() == true {
+                onTurnPage?(direction)
+                return
+            }
+        }
         super.keyDown(with: event)
+    }
+
+    private var canScrollHorizontally: Bool {
+        guard let content = documentView, let clip = content.enclosingScrollView?.contentView else { return false }
+        return content.frame.width > clip.bounds.width + 1
+    }
+
+    /// PageUp(116)은 -1, PageDown(121)은 1. 다른 글쇠는 nil.
+    private static func pageKeyDirection(_ event: NSEvent) -> Int? {
+        switch event.keyCode {
+        case 116: return -1
+        case 121: return 1
+        default: return nil
+        }
+    }
+
+    /// 단추나 썸네일 목록에 초점이 있을 때 누른 PageUp·PageDown을 본문이 대신 처리해야 하는가.
+    private func takesPageKey(_ event: NSEvent) -> Bool {
+        guard Self.pageKeyDirection(event) != nil, let window, event.window === window, window.isKeyWindow,
+              event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty,
+              NSApp.modalWindow == nil, window.attachedSheet == nil else { return false }
+        guard let responder = window.firstResponder, responder !== self else { return false }
+        if responder is NSText || responder is NSTextField { return false }
+        if let table = responder as? NSTableView { return usesPageKeys?(table) != true }
+        // 양식 칸처럼 본문 안에 있는 뷰는 스스로 처리한다.
+        return (responder as? NSView)?.isDescendant(of: self) != true
     }
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        stopEscapeMonitor()
+        stopKeyMonitor()
         if window != nil {
-            startEscapeMonitor()
+            startKeyMonitor()
             startStrokeObservation()
         }
     }
@@ -442,8 +502,12 @@ final class AnnotatingPDFView: PDFView {
         }
     }
 
-    private func startEscapeMonitor() {
-        escapeMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+    private func startKeyMonitor() {
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            if let self, self.takesPageKey(event) {
+                self.keyDown(with: event)
+                return nil
+            }
             if let self, event.keyCode == 53, self.tool != .select, self.window?.isKeyWindow == true {
                 if NSApp.modalWindow != nil || self.window?.attachedSheet != nil {
                     return event
@@ -459,10 +523,10 @@ final class AnnotatingPDFView: PDFView {
         }
     }
 
-    private func stopEscapeMonitor() {
-        if let escapeMonitor {
-            NSEvent.removeMonitor(escapeMonitor)
-            self.escapeMonitor = nil
+    private func stopKeyMonitor() {
+        if let keyMonitor {
+            NSEvent.removeMonitor(keyMonitor)
+            self.keyMonitor = nil
         }
     }
 
@@ -604,8 +668,8 @@ final class AnnotatingPDFView: PDFView {
     deinit {
         strokeScrollObservation?.cancel()
         strokeScaleObservation?.cancel()
-        if let escapeMonitor {
-            NSEvent.removeMonitor(escapeMonitor)
+        if let keyMonitor {
+            NSEvent.removeMonitor(keyMonitor)
         }
     }
 
@@ -683,6 +747,16 @@ private final class StrokeRedrawView: NSView {
                     }
                 }
             }
+            NSColor.systemYellow.withAlphaComponent(0.4).setFill()
+            draw(pdfView.recognizedMatches, on: pages, in: pdfView)
+            NSColor.systemOrange.withAlphaComponent(0.5).setFill()
+            draw(pdfView.currentRecognizedMatch, on: pages, in: pdfView)
+        }
+    }
+
+    private func draw(_ matches: [(page: PDFPage, area: CGRect)], on pages: [PDFPage], in pdfView: PDFView) {
+        for match in matches where pages.contains(where: { $0 === match.page }) {
+            NSBezierPath(rect: pdfView.convert(match.area, from: match.page)).fill()
         }
     }
 

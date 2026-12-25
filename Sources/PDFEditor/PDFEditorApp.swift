@@ -167,7 +167,7 @@ final class DocumentCoordinator: NSObject, NSApplicationDelegate, NSWindowDelega
             await Task.yield()
             guard let self, let window,
                   let controller = self.controllers.first(where: { $0.window === window }),
-                  controller.model.isFitToWindow else { return }
+                  controller.model.fit != .none else { return }
             window.contentView?.layoutSubtreeIfNeeded()
             controller.model.prepareInitialDisplay()
         }
@@ -269,11 +269,22 @@ final class DocumentCoordinator: NSObject, NSApplicationDelegate, NSWindowDelega
             return active?.model.canRedo == true
         case "새 이름으로 저장…", "페이지를 이미지로 저장…", "선택한 페이지를 PDF로 저장…",
              "PDF 자동 분할…", "용량 줄여 저장…", "암호 설정…", "인쇄…", "찾기…", "다음 찾기", "이전 찾기",
-             "확대", "축소", "실제 크기":
+             "확대", "축소", "실제 크기", "맞춤 방식 바꾸기":
             return active?.model.document != nil
         case "창 너비에 맞추기":
             let model = active?.model
             menuItem.state = model?.document != nil && model?.isFitToWindow == true ? .on : .off
+            return model?.document != nil
+        case "페이지 전체를 창에 맞추기":
+            let model = active?.model
+            menuItem.state = model?.document != nil && model?.fit == .page ? .on : .off
+            return model?.document != nil
+        case "두 쪽 보기":
+            menuItem.state = active?.model.isTwoPage == true ? .on : .off
+            return active?.model.document != nil
+        case "왼쪽 패널 보기":
+            let model = active?.model
+            menuItem.state = model?.document != nil && model?.showsSidebar == true ? .on : .off
             return model?.document != nil
         case "메뉴 지우기": return !recentURLs().isEmpty
         default: return true
@@ -375,6 +386,22 @@ final class DocumentCoordinator: NSObject, NSApplicationDelegate, NSWindowDelega
         view.addItem(item("축소", key: "-") { [weak self] in self?.active?.model.zoomOut() })
         view.addItem(item("실제 크기", key: "0") { [weak self] in self?.active?.model.setZoomPercent(100) })
         view.addItem(item("창 너비에 맞추기", key: "9") { [weak self] in self?.active?.model.fitToWindow() })
+        view.addItem(item("페이지 전체를 창에 맞추기") { [weak self] in self?.active?.model.fitToPage() })
+        view.addItem(item("맞춤 방식 바꾸기", key: "\\") { [weak self] in self?.active?.model.toggleFit() })
+        // 한글 자판에서는 같은 글쇠가 ₩를 입력한다.
+        let toggleFit = item("맞춤 방식 바꾸기", key: "₩") { [weak self] in self?.active?.model.toggleFit() }
+        toggleFit.isHidden = true
+        toggleFit.allowsKeyEquivalentWhenHidden = true
+        view.addItem(toggleFit)
+        view.addItem(.separator())
+        view.addItem(item("두 쪽 보기") { [weak self] in
+            guard let model = self?.active?.model else { return }
+            model.setTwoPage(!model.isTwoPage)
+        })
+        view.addItem(item("왼쪽 패널 보기") { [weak self] in
+            guard let model = self?.active?.model else { return }
+            model.setSidebar(!model.showsSidebar)
+        })
         let windows = menu("윈도우")
         windows.addItem(item("다음 탭", key: "]", modifiers: [.command, .shift]) { [weak self] in self?.cycleTab(1) })
         windows.addItem(item("이전 탭", key: "[", modifiers: [.command, .shift]) { [weak self] in self?.cycleTab(-1) })

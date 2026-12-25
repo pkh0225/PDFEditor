@@ -17,8 +17,13 @@ enum PageDeskew {
         case deskewed(Double)
     }
 
-    /// 화면에 보이는 방향 그대로 페이지를 그린다. 주석도 포함한다.
-    static func render(_ page: PDFPage, scale: CGFloat) -> CGImage? {
+    /// 화면에 보이는 방향 그대로 페이지를 그린다.
+    static func render(_ page: PDFPage, scale: CGFloat, includesAnnotations: Bool = true) -> CGImage? {
+        let displaysAnnotations = page.displaysAnnotations
+        if !includesAnnotations { page.displaysAnnotations = false }
+        defer {
+            if !includesAnnotations { page.displaysAnnotations = displaysAnnotations }
+        }
         let box = page.bounds(for: .cropBox)
         let swapped = page.rotation % 180 != 0
         let pointWidth = swapped ? box.height : box.width

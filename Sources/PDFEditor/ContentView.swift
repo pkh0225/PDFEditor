@@ -29,43 +29,19 @@ struct ContentView: View {
 
     /// 툴바가 잘리지 않는 창의 최소 너비. 주석 목록이 열리면 그만큼 더 필요하다.
     private var minWindowWidth: CGFloat {
-        model.document != nil && model.showsAnnotations ? 890 : Self.minWidth
+        model.document != nil && model.showsAnnotations ? 902 : Self.minWidth
     }
 
     /// 왼쪽 목록이 기본 너비일 때 툴바가 모두 들어가는 창 너비
-    static let minWidth: CGFloat = 740
+    static let minWidth: CGFloat = 752
 
     var body: some View {
         VStack(spacing: 0) {
-            documentToolbar
-            Divider()
             Group {
             if model.document == nil {
                 emptyState
             } else {
-                // HSplitView: 가운데 구분선을 드래그해 좌우 크기를 조절할 수 있다.
-                HSplitView {
-                    LeftSidebar(model: model)
-                        .modifier(SidebarWidth())
-
-                    VStack(spacing: 0) {
-                        DetailToolbar(model: model)
-                        if model.isFindPresented {
-                            FindBar(model: model)
-                            Divider()
-                        }
-                        PDFKitView(pdfView: model.pdfView)
-                        Divider()
-                        ZoomBar(model: model)
-                    }
-                    .frame(minWidth: DetailToolbar.minWidth)
-                    // 창 크기가 바뀌면 이 영역만 늘고 줄어, 양옆 패널은 사용자가 정한 너비를 지킨다.
-                    .layoutPriority(1)
-                    if model.showsAnnotations {
-                        AnnotationListPanel(model: model)
-                            .frame(minWidth: 200, idealWidth: 240, maxWidth: 360)
-                    }
-                }
+                EditorSplitView(model: model)
                 .overlay {
                     if model.isStraightening {
                         straighteningOverlay
@@ -101,79 +77,6 @@ struct ContentView: View {
             return true
         }
         .hideSystemTextFormattingMenu()
-    }
-
-    private var documentToolbar: some View {
-        // 폭이 부족하면 실행 취소/다시 실행의 글자만 숨긴다.
-        ViewThatFits(in: .horizontal) {
-            documentToolbarRow(showsHistoryTitles: true)
-            documentToolbarRow(showsHistoryTitles: false)
-        }
-        .buttonStyle(.borderless)
-        .padding(.horizontal, 14)
-        .frame(height: 38)
-        .background(.bar)
-    }
-
-    private func documentToolbarRow(showsHistoryTitles: Bool) -> some View {
-        HStack(spacing: 12) {
-                Button { model.requestNewDocument() } label: {
-                    Label("새로 만들기", systemImage: "doc.badge.plus")
-                }
-                .featureTooltip("새 PDF 만들기 (⌘N)\n흰색 A4 페이지 한 장으로 새 문서를 시작합니다.")
-
-                Button { model.presentOpenPanel() } label: {
-                    Label("열기", systemImage: "folder")
-                }
-                .featureTooltip("PDF 열기 (⌘O)\n컴퓨터에서 편집할 PDF를 선택합니다.")
-
-                Divider().frame(height: 20)
-
-                if showsHistoryTitles {
-                    historyButtons
-                }
-                else {
-                    historyButtons.labelStyle(.iconOnly)
-                }
-            Spacer()
-                Button { model.save() } label: {
-                    Label("저장", systemImage: "square.and.arrow.down")
-                }
-                .disabled(!model.canSave)
-                .featureTooltip("저장 (⌘S)\n편집한 문서를 새 이름으로 저장하거나 원본에 덮어씁니다.")
-
-                Button { model.exportPagesAsImages() } label: {
-                    Label("이미지로 저장", systemImage: "photo.on.rectangle")
-                }
-                .disabled(model.document == nil)
-                .featureTooltip("페이지를 이미지로 저장 (⇧⌘E)\n페이지를 골라 JPG 파일로 저장합니다.")
-
-                Button { model.exportPagesAsPDF() } label: {
-                    Label("PDF로 저장", systemImage: "doc.on.doc")
-                }
-                .disabled(model.document == nil)
-                .featureTooltip("선택한 페이지를 PDF로 저장 (⌘E)\n고른 페이지만 새 PDF 파일로 저장합니다.")
-                Button { showSplit = true } label: {
-                    Label("자동 분할", systemImage: "scissors")
-                }
-                .disabled(model.document == nil)
-                .featureTooltip("PDF 자동 분할\n지정한 페이지 수마다 새 PDF를 만듭니다.")
-        }
-    }
-
-    @ViewBuilder
-    private var historyButtons: some View {
-        Button { model.undo() } label: {
-            Label("실행 취소", systemImage: "arrow.uturn.backward")
-        }
-        .disabled(!model.canUndo)
-        .featureTooltip("실행 취소 (⌘Z)\n마지막 편집을 되돌립니다.")
-
-        Button { model.redo() } label: {
-            Label("다시 실행", systemImage: "arrow.uturn.forward")
-        }
-        .disabled(!model.canRedo)
-        .featureTooltip("다시 실행 (⇧⌘Z)\n되돌린 편집을 다시 적용합니다.")
     }
 
     private var straighteningOverlay: some View {
@@ -212,45 +115,120 @@ struct ContentView: View {
     }
 }
 
-/// 왼쪽 칸의 너비 범위. HSplitView는 idealWidth를 따르지 않고 처음에 최소나 최대 너비로 배치하므로,
-/// 처음 배치가 끝날 때까지 기본 너비로 묶어 다른 너비로 보였다가 바뀌지 않게 한다.
-private struct SidebarWidth: ViewModifier {
-    private static let initialWidth: CGFloat = 180
-    @State private var isPositioned = false
+/// 왼쪽 패널, 본문, 주석 목록을 나란히 놓고 구분선으로 너비를 조절하게 한다.
+/// SwiftUI의 HSplitView는 처음 너비를 정할 수 없고, 칸을 빼고 넣으면 예외가 나거나 예전 최소 너비가 남는다.
+/// AppKit의 분할 화면으로 칸을 접고 펴면 이런 문제가 없고, 다시 열 때 너비도 그대로 돌아온다.
+private struct EditorSplitView: NSViewControllerRepresentable {
+    let model: PDFEditorModel
 
-    func body(content: Content) -> some View {
-        content
-            .frame(minWidth: isPositioned ? 120 : Self.initialWidth, idealWidth: Self.initialWidth,
-                   maxWidth: isPositioned ? 420 : Self.initialWidth)
-            .background(InitialSplitWidth(width: Self.initialWidth) { isPositioned = true })
+    func makeNSViewController(context: Context) -> EditorSplitViewController {
+        EditorSplitViewController(model: model)
+    }
+
+    func updateNSViewController(_ controller: EditorSplitViewController, context: Context) {
+        controller.show(sidebar: model.showsSidebar, annotations: model.showsAnnotations)
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, nsViewController: EditorSplitViewController, context: Context) -> CGSize? {
+        // 받은 자리를 그대로 채운다. 최소 크기는 ContentView가 정한다.
+        proposal.replacingUnspecifiedDimensions(by: CGSize(width: ContentView.minWidth, height: 420))
     }
 }
 
-/// HSplitView 왼쪽 칸의 처음 너비를 맞춘다. 창이 처음 자리를 잡은 뒤 한 번만 적용한다.
-private struct InitialSplitWidth: NSViewRepresentable {
-    let width: CGFloat
-    /// 너비를 맞춘 뒤 호출한다. 분할 뷰를 찾지 못해도 호출해 너비 제한이 남지 않게 한다.
-    let onFinish: () -> Void
+private final class EditorSplitViewController: NSSplitViewController {
+    private static let sidebarWidth: CGFloat = 180
+    private let sidebar: NSSplitViewItem
+    private let annotations: NSSplitViewItem
+    private var isPositioned = false
 
-    func makeNSView(context: Context) -> NSView {
-        let view = NSView()
-        Task { @MainActor in
-            // 창이 화면에 올라와 분할 뷰가 크기를 잡은 뒤에 옮긴다.
-            try? await Task.sleep(for: .milliseconds(50))
-            defer { onFinish() }
-            var current: NSView? = view
-            while let node = current, !(node is NSSplitView) {
-                current = node.superview
+    init(model: PDFEditorModel) {
+        func item(_ view: some View, width: ClosedRange<CGFloat>? = nil) -> NSSplitViewItem {
+            let controller = NSHostingController(rootView: view)
+            // 너비 범위는 아래에서 직접 정한다.
+            controller.sizingOptions = []
+            let item = NSSplitViewItem(viewController: controller)
+            if let width {
+                item.minimumThickness = width.lowerBound
+                item.maximumThickness = width.upperBound
             }
-            guard let split = current as? NSSplitView else { return }
-            // 기본 구분선은 너무 얇아 마우스로 잡기 어려우므로, 손잡이가 있는 넓은 구분선을 쓴다.
-            split.dividerStyle = .paneSplitter
-            split.setPosition(width, ofDividerAt: 0)
+            item.collapseBehavior = .preferResizingSiblingsWithFixedSplitView
+            return item
         }
-        return view
+        // 처음 배치가 끝날 때까지 기본 너비로 묶어, 다른 너비로 보였다가 바뀌지 않게 한다.
+        sidebar = item(LeftSidebar(model: model), width: Self.sidebarWidth...Self.sidebarWidth)
+        annotations = item(AnnotationsPane(model: model), width: 200...360)
+        let page = item(PagePane(model: model))
+        page.minimumThickness = DetailToolbar.minWidth
+        // 창 크기가 바뀌면 본문만 늘고 줄어, 양옆 패널은 사용자가 정한 너비를 지킨다.
+        page.holdingPriority = .defaultLow - 1
+        super.init(nibName: nil, bundle: nil)
+        // 기본 구분선은 너무 얇아 마우스로 잡기 어려우므로, 손잡이가 있는 넓은 구분선을 쓴다.
+        splitView.dividerStyle = .paneSplitter
+        splitView.isVertical = true
+        splitViewItems = [sidebar, page, annotations]
+        annotations.isCollapsed = !model.showsAnnotations
+        sidebar.isCollapsed = !model.showsSidebar
     }
 
-    func updateNSView(_ nsView: NSView, context: Context) {}
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { nil }
+
+    override func viewDidLayout() {
+        super.viewDidLayout()
+        guard !isPositioned, splitView.bounds.width >= ContentView.minWidth else { return }
+        isPositioned = true
+        Task { [weak self] in
+            // 배치가 끝난 뒤 구분선 위치를 기록하고 나서 범위를 풀어야 기본 너비가 유지된다.
+            await Task.yield()
+            guard let self else { return }
+            if !self.sidebar.isCollapsed { self.splitView.setPosition(Self.sidebarWidth, ofDividerAt: 0) }
+            self.sidebar.minimumThickness = 120
+            self.sidebar.maximumThickness = 420
+        }
+    }
+
+    func show(sidebar showsSidebar: Bool, annotations showsAnnotations: Bool) {
+        if sidebar.isCollapsed == showsSidebar { sidebar.isCollapsed = !showsSidebar }
+        if annotations.isCollapsed == showsAnnotations { annotations.isCollapsed = !showsAnnotations }
+    }
+
+    /// 접은 칸의 구분선은 숨긴다. 기본 동작은 굵은 구분선을 창 가장자리에 남긴다.
+    override func splitView(_ splitView: NSSplitView, shouldHideDividerAt dividerIndex: Int) -> Bool {
+        dividerIndex == 0 ? sidebar.isCollapsed : annotations.isCollapsed
+    }
+}
+
+/// 가운데 칸: 도구 막대, 찾기, PDF 화면, 아래쪽 바
+private struct PagePane: View {
+    let model: PDFEditorModel
+
+    var body: some View {
+        VStack(spacing: 0) {
+            DetailToolbar(model: model)
+            Divider()
+            if model.isFindPresented {
+                FindBar(model: model)
+                Divider()
+            }
+            PDFKitView(pdfView: model.pdfView)
+            Divider()
+            ZoomBar(model: model)
+        }
+    }
+}
+
+/// 오른쪽 칸. 닫혀 있는 동안에는 주석을 모으지 않는다.
+private struct AnnotationsPane: View {
+    let model: PDFEditorModel
+
+    var body: some View {
+        if model.showsAnnotations {
+            AnnotationListPanel(model: model)
+        }
+        else {
+            Color.clear
+        }
+    }
 }
 
 /// 본문 검색 칸. ⌘F로 열고, Return은 다음 일치, Esc는 닫기.
@@ -302,7 +280,8 @@ private struct FindBar: View {
                 .font(.caption)
                 .monospacedDigit()
                 .foregroundStyle(.secondary)
-                .frame(width: 64, alignment: .trailing)
+                .fixedSize()
+                .frame(minWidth: 64, alignment: .trailing)
 
             Button { model.findPrevious() } label: {
                 Image(systemName: "chevron.up")
@@ -338,6 +317,7 @@ private struct FindBar: View {
     }
 
     private var status: String {
+        if let progress = model.searchProgress { return progress }
         if model.isSearching { return "검색 중" }
         if model.findQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return "" }
         if model.findMatchCount == 0 { return "없음" }

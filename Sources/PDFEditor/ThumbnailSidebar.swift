@@ -11,6 +11,11 @@ struct ThumbnailSidebar: View {
     var body: some View {
         // 행 높이는 목록 바깥 너비로 정한다. 행 자신의 너비로 정하면 스크롤 막대가 생기고 사라질 때마다
         // 높이가 바뀌어 배치가 끝없이 반복되고, AppKit이 예외를 던져 앱이 종료된다.
+        // 회전 등으로 가장 넓은 페이지가 바뀌면 모든 행의 크기를 다시 정한다.
+        let widest = model.entries.reduce(CGFloat(0)) { result, entry in
+            _ = entry.revision
+            return max(result, entry.page.displayedSize.width)
+        }
         GeometryReader { geometry in
             ScrollViewReader { proxy in
                 List(selection: Binding(
@@ -21,7 +26,7 @@ struct ThumbnailSidebar: View {
                         ThumbnailRow(entry: entry, number: index + 1,
                                      isCurrent: model.selectedID == entry.id,
                                      isSelected: model.selectedIDs.contains(entry.id),
-                                     height: PageThumbnails.rowHeight(for: entry, listWidth: geometry.size.width))
+                                     height: PageThumbnails.rowHeight(for: entry, listWidth: geometry.size.width, widest: widest))
                             .tag(entry.id)
                             .featureTooltip("\(index + 1)페이지\n클릭해서 이동합니다. ⌘클릭으로 추가 선택, ⇧클릭으로 범위 선택, 우클릭으로 편집 메뉴를 엽니다.")
                             .contextMenu { contextMenu(for: entry, index: index) }
@@ -31,7 +36,7 @@ struct ThumbnailSidebar: View {
                     .onInsert(of: [PageTransfer.type]) { drop($1, at: $0) }
                 }
                 .listStyle(.sidebar)
-                .background(PageDragSource())
+                .background(PageDragSource(model: model))
                 // 썸네일 목록에서 Delete 키: 선택된 페이지 삭제 (확인창 표시)
                 .onDeleteCommand { model.deleteSelectedPage() }
                 .onChange(of: model.selectedID) { _, newValue in
@@ -251,10 +256,15 @@ enum PageThumbnails {
     /// 목록 너비에서 그림이 쓸 수 없는 좌우 여백. 스크롤 막대가 보이는지와 관계없이 같은 값을 써야 한다.
     private static let rowMargin: CGFloat = 47
 
+    /// 문서에 아주 넓은 페이지가 섞여 있어도 알아볼 수 있게 하는, 쓸 수 있는 너비에 대한 최소 비율
+    private static let minimumShare: CGFloat = 0.5
+
     /// 행 높이를 목록 너비와 지금 보이는 페이지 방향에 맞춘다. 회전하면 높이도 함께 바뀐다.
+    /// 가장 넓은 페이지(`widest`)가 목록을 채우고, 좁은 페이지는 본문처럼 그만큼 좁게 보인다.
     @MainActor
-    static func rowHeight(for entry: PageEntry, listWidth: CGFloat) -> CGFloat {
-        min(max((max(listWidth - rowMargin, 1) / entry.page.displayedAspectRatio).rounded(), 24), maxRowHeight)
+    static func rowHeight(for entry: PageEntry, listWidth: CGFloat, widest: CGFloat) -> CGFloat {
+        let share = min(max(entry.page.displayedSize.width / max(widest, 1), minimumShare), 1)
+        return min(max((max(listWidth - rowMargin, 1) * share / entry.page.displayedAspectRatio).rounded(), 24), maxRowHeight)
     }
 
     /// 행 높이에 맞는 이미지 높이 단계. 10%까지는 늘려 보여도 차이가 거의 없어 한 단계 작은 이미지를 쓴다.
