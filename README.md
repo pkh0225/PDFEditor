@@ -2,7 +2,7 @@
 
 macOS용 간단한 PDF 편집 앱입니다. 페이지를 정리하고, 글자·그림·서명을 넣고, 암호를 걸어 저장할 수 있습니다.
 
-현재 버전은 1.7.2입니다. ([내려받기](https://github.com/pkh0225/PDFEditor/releases/latest))
+현재 버전은 1.8.0입니다. ([내려받기](https://github.com/pkh0225/PDFEditor/releases/latest))
 
 Windowws용은 [PDFEditor-Windows](https://github.com/pkh0225/PDFEditor-Windows)에 있습니다.
 
