@@ -17,6 +17,12 @@ enum OversizedPage {
         return hasImage(matching: page.bounds(for: .mediaBox).size, in: resources, depth: 0)
     }
 
+    /// 페이지에 이미지가 들어 있는가. 글자 정보도 없으면 스캔한 페이지로 본다.
+    static func hasImage(_ page: PDFPage) -> Bool {
+        guard let dictionary = page.pageRef?.dictionary, let resources = resources(of: dictionary) else { return false }
+        return hasImage(matching: nil, in: resources, depth: 0)
+    }
+
     /// 화면에 보이는 방향에 맞춘 A4 크기
     static func a4Size(for page: PDFPage) -> CGSize {
         let size = displayedSize(of: page)
@@ -43,8 +49,8 @@ enum OversizedPage {
         return nil
     }
 
-    /// 다른 앱에서 다시 저장한 PDF는 이미지를 폼 안에 넣기도 하므로 몇 단계 안쪽까지 찾는다.
-    private static func hasImage(matching size: CGSize, in resources: CGPDFDictionaryRef, depth: Int) -> Bool {
+    /// 다른 앱에서 다시 저장한 PDF는 이미지를 폼 안에 넣기도 하므로 몇 단계 안쪽까지 찾는다. `size`가 nil이면 크기를 따지지 않는다.
+    private static func hasImage(matching size: CGSize?, in resources: CGPDFDictionaryRef, depth: Int) -> Bool {
         var objects: CGPDFDictionaryRef?
         guard depth < 4, CGPDFDictionaryGetDictionary(resources, "XObject", &objects), let objects else { return false }
         var isFound = false
@@ -57,7 +63,7 @@ enum OversizedPage {
             var inner: CGPDFDictionaryRef?
             if CGPDFDictionaryGetInteger(dictionary, "Width", &width),
                CGPDFDictionaryGetInteger(dictionary, "Height", &height) {
-                isFound = abs(CGFloat(width) - size.width) <= 1 && abs(CGFloat(height) - size.height) <= 1
+                isFound = size.map { abs(CGFloat(width) - $0.width) <= 1 && abs(CGFloat(height) - $0.height) <= 1 } ?? true
             }
             else if CGPDFDictionaryGetDictionary(dictionary, "Resources", &inner), let inner {
                 isFound = hasImage(matching: size, in: inner, depth: depth + 1)

@@ -236,16 +236,45 @@ final class PDFEditorModel {
     }
 
     /// 페이지의 인식 결과와 그때의 페이지 상태
-    private struct RecognizedPage {
+    private final class RecognizedPage {
         weak var page: PDFPage?
         let rotation: Int
         let crop: CGRect
         let task: Task<RecognizedText, Never>
+        /// 다 읽은 뒤에 채워진다. 마우스를 끄는 동안 기다리지 않고 쓰기 위한 값이다.
+        private(set) var text: ScannedText?
+
+        init(page: PDFPage, task: Task<RecognizedText, Never>) {
+            self.page = page
+            rotation = page.rotation
+            crop = page.bounds(for: .cropBox)
+            self.task = task
+        }
+
+        func finish(_ recognized: RecognizedText) {
+            guard text == nil, let page else { return }
+            text = ScannedText(recognized, size: page.displayedSize)
+        }
     }
+
+    /// 스캔한 글자를 읽을지에 대한 답. 문서를 새로 열면 다시 묻는다.
+    private enum ScanAnswer {
+        case none
+        case accepted
+        case declined
+        /// 읽다가 멈췄다. 그 뒤로는 쓰려는 페이지만 읽는다.
+        case stopped
+    }
+    @ObservationIgnored private var scanAnswer = ScanAnswer.none
     /// 현재 일치를 화면에 보여 준 뒤인가. 입력 중에는 아직 아니다.
     @ObservationIgnored private var findDidReveal = false
     /// 선택한 글자로 찾을 때, 첫 결과로 삼을 자리.
-    @ObservationIgnored private var findAnchor: (page: PDFPage, location: Int)?
+    @ObservationIgnored private var findAnchor: FindAnchor?
+
+    private enum FindAnchor {
+        case text(page: PDFPage, location: Int)
+        case scan(page: PDFPage, area: CGRect)
+    }
     /// PDFView의 현재 배율 (1.0 = 100%)
     private(set) var scaleFactor: CGFloat = 1
     /// 창에 맞추는 방식. 문서를 열면 너비 맞춤으로 시작한다.
@@ -585,6 +614,8 @@ final class PDFEditorModel {
         fitScale = 0
         stopSearching()
         recognizedPages = [:]
+        scanAnswer = .none
+        pdfView.clearScanSelection()
         findMatches = []
         findMatchCount = 0
         findMatchPosition = 0
@@ -1734,8 +1765,18 @@ final class PDFEditorModel {
             self?.markSelection(selection, underline: underline)
         }
         pdfView.onFindSelection = { [weak self] query, selection in
-            self?.find(query, from: selection)
+            self?.find(query, from: selection.pages.first.map {
+                .text(page: $0, location: selection.range(at: 0, on: $0).location)
+            })
         }
+        pdfView.onFindScanSelection = { [weak self] query, selection in
+            self?.find(query, from: selection.areas.first.map { .scan(page: selection.page, area: $0) })
+        }
+        pdfView.onMarkAreas = { [weak self] page, areas, underline in
+            self?.markAreas(areas, on: page, underline: underline)
+        }
+        pdfView.scanState = { [weak self] page in self?.scanState(of: page) ?? .unavailable }
+        pdfView.onReadScan = { [weak self] page in self?.readScan(for: page) }
         pdfView.onShape = { [weak self] page, kind, start, end in
             self?.addShape(kind, on: page, from: start, to: end)
         }
@@ -1921,6 +1962,14 @@ final class PDFEditorModel {
         pdfView.clearSelection()
     }
 
+    /// 스캔 페이지에서 읽은 글자에 형광펜 또는 밑줄을 칠한다.
+    private func markAreas(_ areas: [CGRect], on page: PDFPage, underline: Bool) {
+        if requireAnnotationEditing(), let entry = entry(for: page),
+           let annotation = AnnotationFactory.makeTextMarkup(on: page, areas: areas, underline: underline, color: markupColor) {
+            perform(.addAnnotation(annotation: annotation, entry: entry))
+        }
+    }
+
     /// 드래그 시작점과 끝점으로 직선, 화살표, 사각형, 원, 타원을 넣는다.
     private func addShape(_ shape: DrawnShape, on page: PDFPage, from start: CGPoint, to end: CGPoint) {
         if let entry = entry(for: page),
@@ -2057,11 +2106,12 @@ final class PDFEditorModel {
     }
 
     /// 본문에서 선택한 글자를 찾는다. 선택한 자리를 현재 결과로 삼아 화면이 다른 페이지로 튀지 않게 한다.
-    private func find(_ query: String, from selection: PDFSelection) {
+    private func find(_ query: String, from anchor: FindAnchor?) {
         guard document != nil else { return }
+        pdfView.clearScanSelection()
         findQuery = query
         findDidReveal = false
-        findAnchor = selection.pages.first.map { ($0, selection.range(at: 0, on: $0).location) }
+        findAnchor = anchor
         revealsWhenFound = true
         isFindPresented = true
         findFocusToken += 1
@@ -2142,7 +2192,7 @@ final class PDFEditorModel {
                     let recognized = await self.recognizedText(of: entry)
                     guard !Task.isCancelled else { return }
                     matches += PDFTextSearch.ranges(in: recognized.text, query: query).map { range in
-                        FindMatch(page: page, areas: recognized.areas(of: range).map { Self.pageRect($0, on: page) })
+                        FindMatch(page: page, areas: recognized.areas(of: range).map { page.pageRect(displayedUnit: $0) })
                     }
                 }
                 // PDFKit 객체는 주 스레드에서 다루고 페이지 사이에 화면 갱신을 허용한다.
@@ -2161,29 +2211,119 @@ final class PDFEditorModel {
         page.string?.contains { !$0.isWhitespace } == true
     }
 
-    /// 화면 방향의 0~1 영역을 페이지 좌표로 바꾼다.
-    private static func pageRect(_ unit: CGRect, on page: PDFPage) -> CGRect {
-        let first = page.pagePoint(displayedUnit: CGPoint(x: unit.minX, y: unit.minY))
-        let second = page.pagePoint(displayedUnit: CGPoint(x: unit.maxX, y: unit.maxY))
-        return CGRect(x: min(first.x, second.x), y: min(first.y, second.y), width: abs(first.x - second.x), height: abs(first.y - second.y))
-    }
-
     /// 글자 정보가 없는 페이지의 그림에서 글자를 읽는다. 편집하며 넣은 주석은 읽지 않는다.
     /// 검색어가 바뀌어 찾기를 다시 시작해도 읽던 결과를 이어서 쓴다.
     private func recognizedText(of entry: PageEntry) async -> RecognizedText {
+        let recognition = recognition(of: entry)
+        let text = await recognition.task.value
+        recognition.finish(text)
+        return text
+    }
+
+    /// 지금 페이지 상태에 맞는 인식 결과. 아직 읽지 않았거나 페이지가 바뀌었으면 nil.
+    private func knownRecognition(of entry: PageEntry) -> RecognizedPage? {
+        guard let known = recognizedPages[entry.id], known.page === entry.page,
+              known.rotation == entry.page.rotation, known.crop == entry.page.bounds(for: .cropBox) else { return nil }
+        return known
+    }
+
+    private func recognition(of entry: PageEntry) -> RecognizedPage {
+        if let known = knownRecognition(of: entry) { return known }
         let page = entry.page
-        let crop = page.bounds(for: .cropBox)
-        if let known = recognizedPages[entry.id], known.page === page, known.rotation == page.rotation, known.crop == crop {
-            return await known.task.value
-        }
         // PDFKit은 주 스레드에서 그리고, 오래 걸리는 인식만 다른 스레드에서 한다.
         let size = page.displayedSize
         let image = PageDeskew.render(page, scale: PageRecognition.imageSide / max(size.width, size.height, 1), includesAnnotations: false)
         let task = Task.detached(priority: .userInitiated) {
             image.flatMap { PageRecognition.recognize($0) } ?? RecognizedText()
         }
-        recognizedPages[entry.id] = RecognizedPage(page: page, rotation: page.rotation, crop: crop, task: task)
-        return await task.value
+        let recognition = RecognizedPage(page: page, task: task)
+        recognizedPages[entry.id] = recognition
+        return recognition
+    }
+
+    // MARK: - 스캔 글자 읽기
+
+    /// 글자 정보가 없고 이미지가 있는 페이지. 빈 페이지와 선으로만 그린 도면은 해당하지 않는다.
+    /// macOS가 스스로 읽은 스캔 페이지는 글자가 생겨 기다릴 필요가 없으므로 역시 해당하지 않는다.
+    private static func isScan(_ page: PDFPage) -> Bool {
+        !hasText(page) && OversizedPage.hasImage(page)
+    }
+
+    private func scanState(of page: PDFPage) -> AnnotatingPDFView.ScanState {
+        guard let entry = entry(for: page) else { return .unavailable }
+        if let text = knownRecognition(of: entry)?.text { return .ready(text) }
+        guard Self.isScan(page) else { return .unavailable }
+        return scanAnswer == .declined ? .unavailable : .unread
+    }
+
+    private var unreadScans: [PageEntry] {
+        entries.filter { Self.isScan($0.page) && knownRecognition(of: $0)?.text == nil }
+    }
+
+    /// 스캔 페이지에서 글자 기능을 쓰려 할 때. 문서에서 처음이면 읽어도 되는지 묻고, 쓰려는 페이지부터 읽는다.
+    private func readScan(for page: PDFPage) {
+        guard let entry = entry(for: page), scanAnswer != .declined else { return }
+        if scanAnswer == .stopped {
+            readScans([entry])
+            scanAnswer = .stopped
+            return
+        }
+        let targets = [entry] + unreadScans.filter { $0 !== entry }
+        if scanAnswer == .none {
+            guard confirmReadingScans(targets.count) else {
+                scanAnswer = .declined
+                return
+            }
+        }
+        readScans(targets)
+    }
+
+    /// 메뉴에서 직접 읽는다. 앞서 취소했거나 멈춘 문서도 다시 시작할 수 있다.
+    func readAllScans() {
+        guard document != nil else { return }
+        let targets = unreadScans
+        guard !targets.isEmpty else {
+            showNotice("글자를 더 읽을 스캔 페이지가 없습니다.")
+            return
+        }
+        if confirmReadingScans(targets.count) { readScans(targets) }
+    }
+
+    private func confirmReadingScans(_ count: Int) -> Bool {
+        let alert = NSAlert()
+        alert.messageText = "스캔한 페이지가 \(count)쪽 있습니다"
+        alert.informativeText = """
+            글자를 선택하거나 글자에 맞춰 칠하려면 먼저 글자를 읽어야 합니다. 페이지가 많으면 시간이 걸릴 수 있고, \
+            처음에는 macOS가 준비하느라 1분 가까이 더 걸릴 수 있습니다.
+
+            이 Mac 안에서만 처리하며 파일은 바뀌지 않습니다. 취소하면 편집 메뉴의 ‘스캔 글자 읽기…’로 다시 시작할 수 있습니다.
+            """
+        alert.addButton(withTitle: "확인")
+        alert.addButton(withTitle: "취소").keyEquivalent = "\u{1b}"  // Esc
+        return alert.runModal() == .alertFirstButtonReturn
+    }
+
+    private func readScans(_ targets: [PageEntry]) {
+        var started: [RecognizedPage] = []
+        let isFinished = ProgressPanel.runEach("글자 읽는 중", count: targets.count, over: pdfView.window) { index in
+            let recognition = recognition(of: targets[index])
+            started.append(recognition)
+            return recognition.task
+        } finish: { index, text in
+            started[index].finish(text)
+        }
+        scanAnswer = isFinished ? .accepted : .stopped
+        // 멈춘 순간 읽던 페이지도 끝나면 쓸 수 있게 한다.
+        if !isFinished, let last = started.last {
+            Task { last.finish(await last.task.value) }
+        }
+    }
+
+    private func showNotice(_ message: String) {
+        let alert = NSAlert()
+        alert.messageText = message
+        alert.addButton(withTitle: "확인")
+        alert.runModal()
     }
 
     /// 문자 인식으로 찾은 자리를 화면에 표시한다. 글자를 고를 수 없는 페이지라 직접 그린다.
@@ -2207,8 +2347,15 @@ final class PDFEditorModel {
         if let anchor = findAnchor {
             findAnchor = nil
             findMatchPosition = findMatches.firstIndex { match in
-                guard match.page === anchor.page, let range = match.selection?.range(at: 0, on: match.page) else { return false }
-                return NSMaxRange(range) > anchor.location
+                switch anchor {
+                case let .text(page, location):
+                    guard match.page === page, let range = match.selection?.range(at: 0, on: page) else { return false }
+                    return NSMaxRange(range) > location
+                case let .scan(page, area):
+                    // macOS가 그 사이 글자를 읽었으면 결과가 영역이 아니라 선택으로 온다.
+                    let areas = match.selection.map { [$0.bounds(for: page)] } ?? match.areas
+                    return match.page === page && areas.contains { $0.insetBy(dx: 0.5, dy: 0.5).intersects(area) }
+                }
             } ?? 0
         }
         pdfView.highlightedSelections = findMatches.compactMap { $0.selection?.copy() as? PDFSelection }

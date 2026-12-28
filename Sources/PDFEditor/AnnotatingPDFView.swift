@@ -38,7 +38,10 @@ enum EditTool {
 final class AnnotatingPDFView: PDFView {
     var tool: EditTool = .select {
         didSet {
-            if tool != .select { deselectAnnotation() }
+            if tool != .select {
+                deselectAnnotation()
+                clearScanSelection()
+            }
             window?.invalidateCursorRects(for: self)
         }
     }
@@ -67,6 +70,13 @@ final class AnnotatingPDFView: PDFView {
     var onMarkSelection: ((PDFSelection, Bool) -> Void)?
     /// 우클릭 메뉴에서 선택한 글자를 찾을 때: (검색어, 선택한 자리)
     var onFindSelection: ((String, PDFSelection) -> Void)?
+    /// 스캔 페이지에서 고른 글자를 칠할 때: (페이지, 줄마다 하나씩인 영역, 밑줄인지)
+    var onMarkAreas: ((PDFPage, [CGRect], Bool) -> Void)?
+    var onFindScanSelection: ((String, ScanSelection) -> Void)?
+    /// 이 페이지의 스캔 글자를 쓸 수 있는지 (모델이 설정)
+    var scanState: ((PDFPage) -> ScanState)?
+    /// 스캔 글자를 읽어도 되는지 묻고 읽는다. 끝날 때까지 기다리므로 돌아온 뒤 `scanState`를 다시 확인한다.
+    var onReadScan: ((PDFPage) -> Void)?
     /// 시작점과 끝점으로 그린 직선, 화살표, 사각형, 원, 타원.
     var onShape: ((PDFPage, DrawnShape, CGPoint, CGPoint) -> Void)?
     var onPlaceNote: ((PDFPage, CGPoint) -> Void)?
@@ -95,13 +105,27 @@ final class AnnotatingPDFView: PDFView {
     var onBoundsLayout: (() -> Void)?
     private var layoutRefreshScheduled = false
 
+    /// 형광펜/밑줄을 시작한 자리에 따라 칠하는 방식
+    private enum MarkupMode {
+        /// 두 점을 잇는 직선
+        case straight
+        /// PDF에 든 글자
+        case text
+        /// 문자 인식으로 읽은 글자
+        case scan
+        /// 아직 읽지 않은 스캔 페이지. 드래그가 끝나면 읽을지 묻는다.
+        case unreadScan
+    }
+
     private enum Drag {
+        /// 스캔 페이지의 글자 선택: 시작점과 현재 끝점
+        case scanText(page: PDFPage, start: CGPoint, end: CGPoint)
         case stroke(page: PDFPage, points: [CGPoint], preview: PDFAnnotation?)
         /// `originPage`/`original`: 드래그를 시작한 페이지와 영역, `page`: 지금 주석이 올라가 있는 페이지,
         /// `grab`: 주석 왼쪽 아래 모서리에서 마우스를 잡은 지점까지의 거리
         case move(annotation: PDFAnnotation, originPage: PDFPage, original: CGRect, page: PDFPage, grab: CGPoint)
-        /// 형광펜/밑줄: 글자 위에서 시작했는지, 시작점과 현재 끝점, 미리보기
-        case markup(page: PDFPage, onText: Bool, start: CGPoint, end: CGPoint, preview: PDFAnnotation?)
+        /// 형광펜/밑줄: 칠하는 방식, 시작점과 현재 끝점, 미리보기
+        case markup(page: PDFPage, mode: MarkupMode, start: CGPoint, end: CGPoint, preview: PDFAnnotation?)
         /// 직선/화살표/사각형/원/타원: 시작점과 현재 끝점, 미리보기
         case shape(page: PDFPage, kind: DrawnShape, start: CGPoint, end: CGPoint, preview: PDFAnnotation?)
         /// 이미지·도형 모서리: 중심을 기준으로 비율을 유지하며 키운다
@@ -175,7 +199,7 @@ final class AnnotatingPDFView: PDFView {
             let viewPoint = convert(point, from: superview)
             if stampHandle(at: viewPoint) != nil { return self }
             if let (page, pagePoint) = pagePoint(for: viewPoint),
-               editableAnnotation(on: page, at: pagePoint) != nil {
+               editableAnnotation(on: page, at: pagePoint) != nil || selectsScan(on: page, at: pagePoint) {
                 return self
             }
             return hit
@@ -199,8 +223,8 @@ final class AnnotatingPDFView: PDFView {
 
         case .highlight, .underline:
             if let (page, point) = pagePoint(for: viewPoint) {
-                let textStart = AnnotationFactory.textStart(near: point, on: page)
-                drag = .markup(page: page, onText: textStart != nil, start: textStart ?? point, end: point, preview: nil)
+                let (mode, start) = markupStart(on: page, at: point)
+                drag = .markup(page: page, mode: mode, start: start, end: point, preview: nil)
             }
 
         case .line, .arrow, .rectangle, .roundedRectangle, .circle, .ellipse:
@@ -247,6 +271,12 @@ final class AnnotatingPDFView: PDFView {
             guard let (page, point) = pagePoint(for: viewPoint),
                   let annotation = editableAnnotation(on: page, at: point) else {
                 deselectAnnotation()
+                clearScanSelection()
+                if let (page, point) = pagePoint(for: viewPoint), selectsScan(on: page, at: point) {
+                    clearSelection()
+                    drag = .scanText(page: page, start: point, end: point)
+                    return
+                }
                 super.mouseDown(with: event)
                 return
             }
@@ -316,12 +346,18 @@ final class AnnotatingPDFView: PDFView {
             annotationsChanged(on: page)
             refreshSelectionDisplay()
 
-        case let .markup(page, onText, start, _, preview):
+        case let .scanText(page, start, _):
+            documentView?.autoscroll(with: event)
+            let end = convert(convert(event.locationInWindow, from: nil), to: page)
+            if isDragged(from: start, to: end) { scanSelection = scanSelection(on: page, from: start, to: end) }
+            drag = .scanText(page: page, start: start, end: end)
+
+        case let .markup(page, mode, start, _, preview):
             let end = convert(viewPoint, to: page)
             if let preview { page.removeAnnotation(preview) }
-            let next = markupPreview(on: page, onText: onText, from: start, to: end)
+            let next = markupPreview(on: page, mode: mode, from: start, to: end)
             annotationsChanged(on: page)
-            drag = .markup(page: page, onText: onText, start: start, end: end, preview: next)
+            drag = .markup(page: page, mode: mode, start: start, end: end, preview: next)
 
         case let .shape(page, kind, start, _, preview):
             let end = convert(viewPoint, to: page)
@@ -336,9 +372,11 @@ final class AnnotatingPDFView: PDFView {
     }
 
     override func mouseUp(with event: NSEvent) {
-        defer { drag = nil }
+        // 처리하는 동안 확인 창이 뜰 수 있으므로 드래그를 먼저 끝낸다.
+        let finished = drag
+        drag = nil
 
-        switch drag {
+        switch finished {
         case let .stroke(page, points, preview):
             if let preview {
                 page.removeAnnotation(preview)
@@ -365,16 +403,31 @@ final class AnnotatingPDFView: PDFView {
                 commitStampEdit(annotation, on: page)
             }
 
-        case let .markup(page, onText, start, end, preview):
+        case let .scanText(page, start, end):
+            guard isDragged(from: start, to: end) else { return }
+            readScanIfNeeded(on: page)
+            scanSelection = scanSelection(on: page, from: start, to: end)
+
+        case let .markup(page, mode, start, end, preview):
             if let preview {
                 page.removeAnnotation(preview)
                 annotationsChanged(on: page)
             }
-            if onText {
-                onTextMarkup?(page, start, end, tool == .underline)
-            }
-            else {
-                onStraightStroke?(page, start, end, tool == .underline)
+            let underline = tool == .underline
+            switch mode {
+            case .text:
+                onTextMarkup?(page, start, end, underline)
+            case .scan, .unreadScan:
+                guard isDragged(from: start, to: end) else { return }
+                readScanIfNeeded(on: page)
+                if let found = scanSelection(on: page, from: start, to: end) {
+                    onMarkAreas?(page, found.areas, underline)
+                }
+                else {
+                    onStraightStroke?(page, start, end, underline)
+                }
+            case .straight:
+                onStraightStroke?(page, start, end, underline)
             }
 
         case let .shape(page, kind, start, end, preview):
@@ -391,7 +444,7 @@ final class AnnotatingPDFView: PDFView {
 
     /// 선택된 본문을 클립보드에 복사한다. 선택 도구에서 드래그한 글자는 ⌘C로도 복사된다.
     func copySelectedText() -> Bool {
-        guard let text = currentSelection?.string, !text.isEmpty else { return false }
+        guard let text = selectedText else { return false }
         guard document?.allowsCopying != false else {
             onCopyRestricted?()
             return true
@@ -433,7 +486,7 @@ final class AnnotatingPDFView: PDFView {
     /// 선택한 글자가 있으면 메뉴 맨 위에 형광펜/밑줄 칠하기와 찾기를 넣는다.
     private func addSelectionItems(to menu: NSMenu) {
         var items: [NSMenuItem] = []
-        if allowsAnnotationEditing, currentSelection?.string?.isEmpty == false {
+        if allowsAnnotationEditing, selectedText != nil {
             items.append(NSMenuItem(title: "형광펜 칠하기", action: #selector(highlightSelection(_:)), keyEquivalent: ""))
             items.append(NSMenuItem(title: "밑줄 칠하기", action: #selector(underlineSelection(_:)), keyEquivalent: ""))
         }
@@ -441,23 +494,38 @@ final class AnnotatingPDFView: PDFView {
             let shown = query.count > 20 ? query.prefix(20) + "…" : query
             items.append(NSMenuItem(title: "문서에서 “\(shown)” 찾기", action: #selector(findSelection(_:)), keyEquivalent: ""))
         }
+        // 스캔 페이지에서 고른 글자는 PDFKit이 모르므로 복사도 직접 넣는다.
+        if activeScanSelection != nil {
+            items.append(NSMenuItem(title: "복사", action: #selector(copy(_:)), keyEquivalent: ""))
+        }
         guard !items.isEmpty else { return }
         items.forEach { $0.target = self }
         if !menu.items.isEmpty { menu.insertItem(.separator(), at: 0) }
         for item in items.reversed() { menu.insertItem(item, at: 0) }
     }
 
+    /// 선택한 글자. PDFKit이 고른 글자가 있으면 그것을, 없으면 스캔 페이지에서 고른 글자를 쓴다.
+    private var selectedText: String? {
+        if let text = currentSelection?.string, !text.isEmpty { return text }
+        return activeScanSelection?.text
+    }
+
     /// 선택한 글자로 만든 한 줄 검색어. 찾기는 페이지마다 하므로 여러 페이지에 걸친 선택은 nil.
     /// 검색 칸에 들어간 글자는 복사할 수 있으므로 복사가 제한된 문서에서도 nil.
     private var selectedQuery: String? {
-        guard document?.allowsCopying != false, let selection = currentSelection, selection.pages.count == 1 else { return nil }
-        let query = (selection.string ?? "").split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        guard document?.allowsCopying != false, activeScanSelection != nil || currentSelection?.pages.count == 1 else { return nil }
+        let query = (selectedText ?? "").split(whereSeparator: \.isWhitespace).joined(separator: " ")
         return query.isEmpty ? nil : query
     }
 
     @objc private func findSelection(_ sender: Any?) {
-        guard let query = selectedQuery, let selection = currentSelection else { return }
-        onFindSelection?(query, selection)
+        guard let query = selectedQuery else { return }
+        if let scan = activeScanSelection {
+            onFindScanSelection?(query, scan)
+        }
+        else if let selection = currentSelection {
+            onFindSelection?(query, selection)
+        }
     }
 
     @objc private func highlightSelection(_ sender: Any?) { markSelection(underline: false) }
@@ -465,8 +533,87 @@ final class AnnotatingPDFView: PDFView {
     @objc private func underlineSelection(_ sender: Any?) { markSelection(underline: true) }
 
     private func markSelection(underline: Bool) {
-        guard let selection = currentSelection else { return }
-        onMarkSelection?(selection, underline)
+        if let scan = activeScanSelection {
+            onMarkAreas?(scan.page, scan.areas, underline)
+            clearScanSelection()
+        }
+        else if let selection = currentSelection {
+            onMarkSelection?(selection, underline)
+        }
+    }
+
+    /// PDFView는 자기가 아는 선택과 명령만 켜 준다. 스캔 페이지에서 고른 글자와 직접 넣은 항목은 여기서 켠다.
+    /// PDFView가 이 메서드를 공개 헤더에 선언하지 않아 `super` 대신 구현을 찾아 부른다.
+    @objc func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        switch item.action {
+        case #selector(highlightSelection(_:)), #selector(underlineSelection(_:)), #selector(findSelection(_:)):
+            return true
+        case #selector(copy(_:)) where activeScanSelection != nil:
+            return true
+        default:
+            let selector = NSSelectorFromString("validateMenuItem:")
+            guard let method = class_getInstanceMethod(PDFView.self, selector) else { return true }
+            typealias Validate = @convention(c) (AnyObject, Selector, NSMenuItem) -> Bool
+            return unsafeBitCast(method_getImplementation(method), to: Validate.self)(self, selector, item)
+        }
+    }
+
+    // MARK: - 스캔 페이지의 글자
+
+    /// 스캔 페이지에서 고른 글자. `areas`는 줄마다 하나씩인 페이지 좌표다.
+    struct ScanSelection {
+        let page: PDFPage
+        let areas: [CGRect]
+        let text: String
+    }
+
+    /// 글자 정보가 없는 페이지에서 글자를 고를 수 있는지
+    enum ScanState {
+        /// 스캔 페이지가 아니거나, 사용자가 읽지 않기로 했다.
+        case unavailable
+        /// 아직 읽지 않았다.
+        case unread
+        case ready(ScannedText)
+    }
+
+    private(set) var scanSelection: ScanSelection? {
+        didSet { refreshStrokeOverlay() }
+    }
+
+    /// PDFKit에서 새로 고른 글자가 있으면 스캔 페이지의 선택은 지난 것이다.
+    private var activeScanSelection: ScanSelection? {
+        currentSelection?.string?.isEmpty == false ? nil : scanSelection
+    }
+
+    func clearScanSelection() {
+        if scanSelection != nil { scanSelection = nil }
+    }
+
+    /// 두 지점(페이지 좌표) 사이에서 읽은 글자. 글자 가까이에서 시작하지 않았으면 nil.
+    private func scanSelection(on page: PDFPage, from start: CGPoint, to end: CGPoint) -> ScanSelection? {
+        guard case let .ready(text)? = scanState?(page),
+              let first = text.start(near: page.displayedPoint(start), reach: AnnotationFactory.textStartReach),
+              let found = text.selection(from: first, to: page.displayedPoint(end)) else { return nil }
+        return ScanSelection(page: page, areas: found.areas.map { page.pageRect(displayed: $0) }, text: found.text)
+    }
+
+    /// 선택 도구로 이 지점을 누르면 스캔한 글자를 고르는가. 링크와 양식 칸은 PDFKit에 맡긴다.
+    private func selectsScan(on page: PDFPage, at point: CGPoint) -> Bool {
+        let type = page.annotation(at: point)?.type ?? ""
+        if type.contains("Link") || type.contains("Widget") { return false }
+        switch scanState?(page) {
+        case .unread, .ready: return true
+        case .unavailable, nil: return false
+        }
+    }
+
+    /// 형광펜/밑줄을 칠하는 방식과 시작점.
+    /// macOS가 보이는 스캔 페이지를 스스로 읽어 PDF 글자처럼 돌려주기도 한다. 한글 낱말을 띄어 읽으므로 직접 읽은 결과가 있으면 그것을 먼저 쓴다.
+    private func markupStart(on page: PDFPage, at point: CGPoint) -> (MarkupMode, CGPoint) {
+        if scanSelection(on: page, from: point, to: point) != nil { return (.scan, point) }
+        if let start = AnnotationFactory.textStart(near: point, on: page) { return (.text, start) }
+        if case .unread? = scanState?(page) { return (.unreadScan, point) }
+        return (.straight, point)
     }
 
     // MARK: - 키보드 / 커서
@@ -483,6 +630,7 @@ final class AnnotatingPDFView: PDFView {
         }
         // Esc: 선택을 풀고, 선·도형·형광펜 같은 도구도 끈다.
         if event.keyCode == 53 {
+            clearScanSelection()
             cancelActiveTool()
             return
         }
@@ -740,12 +888,31 @@ final class AnnotatingPDFView: PDFView {
         return result
     }
 
+    /// 살짝 흔들린 클릭이 아니라 끌었는가.
+    private func isDragged(from start: CGPoint, to end: CGPoint) -> Bool {
+        hypot(end.x - start.x, end.y - start.y) >= 4
+    }
+
+    private func readScanIfNeeded(on page: PDFPage) {
+        if case .unread? = scanState?(page) { onReadScan?(page) }
+    }
+
     /// 형광펜/밑줄 미리보기. 글자 위에서 시작했으면 글자에, 아니면 두 점을 잇는 직선으로 그린다.
-    private func markupPreview(on page: PDFPage, onText: Bool, from start: CGPoint, to end: CGPoint) -> PDFAnnotation? {
+    private func markupPreview(on page: PDFPage, mode: MarkupMode, from start: CGPoint, to end: CGPoint) -> PDFAnnotation? {
         let underline = tool == .underline
-        let annotation = onText
-            ? AnnotationFactory.makeTextMarkup(on: page, from: start, to: end, underline: underline, color: markupColor)
-            : AnnotationFactory.makeStraightStroke(from: start, to: end, underline: underline, color: markupColor)
+        let annotation: PDFAnnotation?
+        switch mode {
+        case .text:
+            annotation = AnnotationFactory.makeTextMarkup(on: page, from: start, to: end, underline: underline, color: markupColor)
+        case .scan:
+            annotation = isDragged(from: start, to: end)
+                ? scanSelection(on: page, from: start, to: end).flatMap {
+                    AnnotationFactory.makeTextMarkup(on: page, areas: $0.areas, underline: underline, color: markupColor)
+                }
+                : nil
+        case .straight, .unreadScan:
+            annotation = AnnotationFactory.makeStraightStroke(from: start, to: end, underline: underline, color: markupColor)
+        }
         if let annotation { page.addAnnotation(annotation) }
         return annotation
     }
@@ -805,6 +972,10 @@ private final class StrokeRedrawView: NSView {
                         drawInk(annotation, on: page, in: pdfView)
                     }
                 }
+            }
+            if let selection = pdfView.scanSelection {
+                NSColor.controlAccentColor.withAlphaComponent(0.3).setFill()
+                draw(selection.areas.map { (page: selection.page, area: $0) }, on: pages, in: pdfView)
             }
             NSColor.systemYellow.withAlphaComponent(0.4).setFill()
             draw(pdfView.recognizedMatches, on: pages, in: pdfView)

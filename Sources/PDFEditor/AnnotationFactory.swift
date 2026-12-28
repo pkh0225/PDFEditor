@@ -320,7 +320,7 @@ enum AnnotationFactory {
     /// 형광펜 색의 진하기.
     private static let highlightStrength: CGFloat = 0.55
     /// 줄의 앞뒤로 이만큼 떨어진 곳까지 글자 위에서 시작한 것으로 본다. 줄 높이만큼 두되 이 범위를 지킨다.
-    private static let textStartReach: ClosedRange<CGFloat> = 12...30
+    static let textStartReach: ClosedRange<CGFloat> = 12...30
     /// 밑줄 두께.
     static let underlineWidth: CGFloat = 2
 
@@ -371,10 +371,15 @@ enum AnnotationFactory {
 
     /// 선택한 글자 중 이 페이지에 있는 부분을 줄마다 덮는 표준 형광펜/밑줄 주석. 이 페이지에 글자가 없으면 nil.
     static func makeTextMarkup(on page: PDFPage, selection: PDFSelection, underline: Bool, color: NSColor) -> PDFAnnotation? {
-        let lines = selection.selectionsByLine()
+        let areas = selection.selectionsByLine()
             .filter { line in line.pages.contains { $0 === page } }
             .map { $0.bounds(for: page) }
-            .filter { !$0.isInfinite && $0.width > 0.5 && $0.height > 0.5 }
+        return makeTextMarkup(on: page, areas: areas, underline: underline, color: color)
+    }
+
+    /// 줄마다 하나씩인 영역(페이지 좌표)을 덮는 표준 형광펜/밑줄 주석. 칠할 영역이 없으면 nil.
+    static func makeTextMarkup(on page: PDFPage, areas: [CGRect], underline: Bool, color: NSColor) -> PDFAnnotation? {
+        let lines = areas.filter { !$0.isInfinite && $0.width > 0.5 && $0.height > 0.5 }
         guard !lines.isEmpty else { return nil }
 
         let bounds = lines.reduce(CGRect.null) { $0.union($1) }

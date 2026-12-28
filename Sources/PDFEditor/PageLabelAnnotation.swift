@@ -26,6 +26,34 @@ extension PDFPage {
         }
         return CGPoint(x: crop.minX + point.x * crop.width, y: crop.minY + point.y * crop.height)
     }
+
+    /// 화면에 보이는 0~1 영역을 회전 전 페이지 좌표로 바꾼다.
+    func pageRect(displayedUnit unit: CGRect) -> CGRect {
+        let first = pagePoint(displayedUnit: CGPoint(x: unit.minX, y: unit.minY))
+        let second = pagePoint(displayedUnit: CGPoint(x: unit.maxX, y: unit.maxY))
+        return CGRect(x: min(first.x, second.x), y: min(first.y, second.y), width: abs(first.x - second.x), height: abs(first.y - second.y))
+    }
+
+    /// 회전 전 페이지 좌표를 화면에 보이는 방향의 좌표(왼쪽 아래 원점, pt)로 바꾼다.
+    func displayedPoint(_ point: CGPoint) -> CGPoint {
+        let crop = bounds(for: .cropBox)
+        let x = point.x - crop.minX, y = point.y - crop.minY
+        switch (rotation % 360 + 360) % 360 {
+        case 90: return CGPoint(x: y, y: crop.width - x)
+        case 180: return CGPoint(x: crop.width - x, y: crop.height - y)
+        case 270: return CGPoint(x: crop.height - y, y: x)
+        default: return CGPoint(x: x, y: y)
+        }
+    }
+
+    /// 화면에 보이는 방향의 영역(pt)을 회전 전 페이지 좌표로 바꾼다.
+    func pageRect(displayed rect: CGRect) -> CGRect {
+        let size = displayedSize
+        guard size.width > 0, size.height > 0 else { return .null }
+        return pageRect(displayedUnit: CGRect(
+            x: rect.minX / size.width, y: rect.minY / size.height,
+            width: rect.width / size.width, height: rect.height / size.height))
+    }
 }
 
 /// 워터마크와 페이지 번호. PDFKit의 텍스트 주석은 투명도와 페이지 회전을 저장하지 못해 직접 그린다.

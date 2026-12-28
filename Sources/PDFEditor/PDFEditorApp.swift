@@ -334,7 +334,7 @@ final class DocumentCoordinator: NSObject, NSApplicationDelegate, NSWindowDelega
             if let editor = TextUndo.editor(in: NSApp.keyWindow) { return editor.undoManager?.canRedo == true }
             return active?.model.canRedo == true
         case "새 이름으로 저장…", "페이지를 이미지로 저장…", "선택한 페이지를 PDF로 저장…",
-             "PDF 자동 분할…", "용량 줄여 저장…", "암호 설정…", "인쇄…", "찾기…", "다음 찾기", "이전 찾기",
+             "PDF 자동 분할…", "용량 줄여 저장…", "암호 설정…", "인쇄…", "찾기…", "다음 찾기", "이전 찾기", "스캔 글자 읽기…",
              "확대", "축소", "실제 크기", "맞춤 방식 바꾸기":
             return active?.model.document != nil
         case "창 너비에 맞추기":
@@ -447,6 +447,7 @@ final class DocumentCoordinator: NSObject, NSApplicationDelegate, NSWindowDelega
         edit.addItem(item("찾기…", key: "f") { [weak self] in self?.active?.model.presentFind() })
         edit.addItem(item("다음 찾기", key: "g") { [weak self] in self?.active?.model.findNext() })
         edit.addItem(item("이전 찾기", key: "g", modifiers: [.command, .shift]) { [weak self] in self?.active?.model.findPrevious() })
+        edit.addItem(item("스캔 글자 읽기…") { [weak self] in self?.active?.model.readAllScans() })
         let view = menu("보기")
         view.addItem(item("확대", key: "+") { [weak self] in self?.active?.model.zoomIn() })
         // Shift 없이 누르는 ⌘=도 확대로 받는다.
