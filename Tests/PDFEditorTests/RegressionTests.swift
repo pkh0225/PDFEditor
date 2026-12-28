@@ -88,6 +88,109 @@ final class RegressionTests: XCTestCase {
         }
     }
 
+    // MARK: - 지나치게 큰 스캔
+
+    func testOversizedScanIsDetected() throws {
+        let portrait = CGSize(width: 1240, height: 1754)
+        let landscape = CGSize(width: 1754, height: 1240)
+        for (size, rotation, isLandscape) in [(portrait, 0, false), (landscape, 0, true), (portrait, 90, true)] {
+            let page = try scannedPage(size, pixels: size)
+            page.rotation = rotation
+            XCTAssertTrue(OversizedPage.isOversized(page))
+            // 다른 문서에 추가하는 페이지는 복사본이다.
+            XCTAssertTrue(OversizedPage.isOversized(try XCTUnwrap(page.copy() as? PDFPage)))
+            let a4 = OversizedPage.a4Size(for: page)
+            XCTAssertEqual(a4.width, isLandscape ? 841.9 : 595.3, accuracy: 0.1)
+            XCTAssertEqual(a4.height, isLandscape ? 595.3 : 841.9, accuracy: 0.1)
+        }
+    }
+
+    func testOrdinaryAndTrulyLargePagesAreNotDetected() throws {
+        let pixels = CGSize(width: 1240, height: 1754)
+        // 해상도가 올바른 A4 스캔, 해상도가 올바른 포스터, 이미지가 없는 큰 도면
+        XCTAssertFalse(OversizedPage.isOversized(try scannedPage(CGSize(width: 595, height: 842), pixels: pixels)))
+        XCTAssertFalse(OversizedPage.isOversized(try scannedPage(CGSize(width: 2384, height: 3370), pixels: pixels)))
+        XCTAssertFalse(OversizedPage.isOversized(try XCTUnwrap(
+            ImagePageFactory.makeBlankPage(size: CGSize(width: 2480, height: 3507)))))
+    }
+
+    func testOpeningOversizedScanOffersPaperFit() throws {
+        let pixels = CGSize(width: 1240, height: 1754)
+        let document = PDFDocument()
+        document.insert(try blankPage(), at: 0)
+        document.insert(try scannedPage(pixels, pixels: pixels), at: 1)
+        let url = try write(document)
+
+        let kept = PDFEditorModel()
+        answerPaperFit("그대로 두기") { kept.open(url: url) }
+        XCTAssertFalse(kept.isEdited)
+        XCTAssertEqual(kept.entries[1].page.bounds(for: .mediaBox).width, 1240, accuracy: 1)
+
+        let model = PDFEditorModel()
+        answerPaperFit("A4로 맞추기") { model.open(url: url) }
+        XCTAssertTrue(model.isEdited)
+        XCTAssertEqual(model.selectedIndex, 0)
+        XCTAssertEqual(model.entries[0].page.bounds(for: .mediaBox).size, pageSize)
+        let fitted = model.entries[1].page
+        XCTAssertEqual(fitted.bounds(for: .mediaBox).width, 595.3, accuracy: 0.1)
+        XCTAssertEqual(fitted.bounds(for: .mediaBox).height, 841.9, accuracy: 0.1)
+        XCTAssertGreaterThan(try darkPixels(fitted), 0)
+        XCTAssertFalse(OversizedPage.isOversized(fitted))
+
+        model.undo()
+        XCTAssertFalse(model.isEdited)
+        XCTAssertEqual(model.entries[1].page.bounds(for: .mediaBox).width, 1240, accuracy: 1)
+        model.clearRecoveryAfterDiscard()
+    }
+
+    /// `pixels` 크기의 이미지 한 장으로 채운 페이지
+    private func scannedPage(_ size: CGSize, pixels: CGSize) throws -> PDFPage {
+        let bitmap = try XCTUnwrap(CGContext(
+            data: nil, width: Int(pixels.width), height: Int(pixels.height), bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+        bitmap.setFillColor(CGColor(gray: 1, alpha: 1))
+        bitmap.fill(CGRect(origin: .zero, size: pixels))
+        bitmap.setFillColor(CGColor(gray: 0, alpha: 1))
+        bitmap.fill(CGRect(x: 200, y: 300, width: 400, height: 200))
+        let image = try XCTUnwrap(bitmap.makeImage())
+
+        var box = CGRect(origin: .zero, size: size)
+        let data = NSMutableData()
+        let consumer = try XCTUnwrap(CGDataConsumer(data: data as CFMutableData))
+        let context = try XCTUnwrap(CGContext(consumer: consumer, mediaBox: &box, nil))
+        context.beginPDFPage(nil)
+        context.draw(image, in: box)
+        context.endPDFPage()
+        context.closePDF()
+        let document = try XCTUnwrap(PDFDocument(data: data as Data))
+        return try XCTUnwrap(document.page(at: 0)?.copy() as? PDFPage)
+    }
+
+    private func answerPaperFit(_ title: String, _ action: () -> Void) {
+        var answered = false
+        let timer = Timer(timeInterval: 0.02, repeats: true) { _ in
+            MainActor.assumeIsolated {
+                guard !answered, let window = NSApp.modalWindow else { return }
+                answered = true
+                var views = [window.contentView].compactMap { $0 }
+                var button: NSButton?
+                while let view = views.popLast(), button == nil {
+                    if let found = view as? NSButton, found.title == title { button = found }
+                    views += view.subviews
+                }
+                guard let button else {
+                    XCTFail("\(title) 단추 없음")
+                    return NSApp.abortModal()
+                }
+                button.performClick(nil)
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        action()
+        timer.invalidate()
+        XCTAssertTrue(answered, "창이 뜨지 않음")
+    }
+
     // MARK: - 양식
 
     func testFormInputMarksDocumentEditedUntilReverted() throws {

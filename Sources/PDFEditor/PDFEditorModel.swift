@@ -553,6 +553,7 @@ final class PDFEditorModel {
 
         load(doc, url: url, protection: PDFProtection(document: doc, password: password, source: data))
         NSDocumentController.shared.noteNewRecentDocumentURL(url)
+        offerPaperFit(for: entries)
     }
 
     /// 빈 페이지 한 장짜리 새 PDF를 만든다. (저장 전까지는 파일 경로가 없다)
@@ -714,18 +715,7 @@ final class PDFEditorModel {
     func resizePages(to size: CGSize, fittingContent: Bool) {
         guard size.width.isFinite, size.height.isFinite, size.width > 1, size.height > 1 else { return }
         if fittingContent {
-            var edits: [PageEdit] = []
-            for entry in resizeTargets where entries.contains(where: { $0 === entry }) {
-                let page = entry.page
-                guard let fitted = ImagePageFactory.fittingContent(of: page, to: size) else {
-                    pdfView.prepareScreenStrokes()
-                    showError("페이지 내용을 용지에 맞출 수 없습니다.")
-                    return
-                }
-                edits.append(.replacePage(entry: entry, from: page, to: fitted))
-            }
-            pdfView.prepareScreenStrokes()
-            if !edits.isEmpty { perform(.batch(edits)) }
+            fitContent(of: resizeTargets) { _ in size }
             return
         }
         let edits: [PageEdit] = resizeTargets.compactMap { entry in
@@ -740,6 +730,55 @@ final class PDFEditorModel {
             return .resize(entry: entry, from: old, to: PageBoxes(media: box, crop: box))
         }
         if !edits.isEmpty { perform(.batch(edits)) }
+    }
+
+    /// 페이지 내용을 비율에 맞춰 새 용지에 담는다. 여러 페이지도 한 번에 실행 취소된다.
+    private func fitContent(of targets: [PageEntry], to size: (PDFPage) -> CGSize) {
+        var edits: [PageEdit] = []
+        for entry in targets where entries.contains(where: { $0 === entry }) {
+            let page = entry.page
+            guard let fitted = ImagePageFactory.fittingContent(of: page, to: size(page)) else {
+                pdfView.prepareScreenStrokes()
+                showError("페이지 내용을 용지에 맞출 수 없습니다.")
+                return
+            }
+            edits.append(.replacePage(entry: entry, from: page, to: fitted))
+        }
+        pdfView.prepareScreenStrokes()
+        if !edits.isEmpty { perform(.batch(edits)) }
+    }
+
+    /// 스캔 픽셀 수가 용지 크기로 잘못 저장된 페이지가 있으면 A4로 맞출지 묻는다.
+    func offerPaperFit(for candidates: [PageEntry]) {
+        guard document?.allowsDocumentAssembly == true else { return }
+        let targets = candidates.filter { OversizedPage.isOversized($0.page) }
+        guard !targets.isEmpty, confirmPaperFit(targets) else { return }
+        let shownID = selectedID
+        fitContent(of: targets, to: OversizedPage.a4Size)
+        // 바꾼 페이지로 화면이 옮겨 가지 않고 보던 페이지에 머물게 한다.
+        userSelected(shownID)
+    }
+
+    private func confirmPaperFit(_ targets: [PageEntry]) -> Bool {
+        let numbers = targets.compactMap { target in entries.firstIndex { $0 === target }.map { $0 + 1 } }
+        var pages = numbers.prefix(5).map(String.init).joined(separator: ", ") + "페이지"
+        if numbers.count > 5 { pages += " 외 \(numbers.count - 5)페이지" }
+        var details = "스캔 해상도가 용지 크기로 잘못 저장된 것 같습니다. A4 크기로 맞출까요?"
+        if targets.count == 1, let target = targets.first {
+            let size = OversizedPage.displayedSize(of: target.page)
+            details = String(format: "현재 크기: 약 %.0f × %.0fmm\n", size.width * 25.4 / 72, size.height * 25.4 / 72) + details
+        }
+        details += "\n맞춘 뒤에도 ⌘Z로 되돌릴 수 있습니다."
+        if targets.contains(where: { !$0.page.annotations.isEmpty }) {
+            details += "\n\n이 페이지의 주석과 링크는 페이지에 합쳐져 개별 편집이나 클릭이 안 될 수 있습니다."
+        }
+        let alert = NSAlert()
+        alert.messageText = "\(pages)가 일반 용지보다 훨씬 큽니다"
+        alert.informativeText = details
+        alert.addButton(withTitle: "A4로 맞추기")
+        let keep = alert.addButton(withTitle: "그대로 두기")
+        keep.keyEquivalent = "\u{1b}"  // Esc
+        return alert.runModal() == .alertFirstButtonReturn
     }
 
     func rotateRight(_ entry: PageEntry) {
@@ -919,6 +958,7 @@ final class PDFEditorModel {
         let width = Self.commonDisplayWidth(of: entries.map(\.page))
 
         var newEntries: [PageEntry] = []
+        var pdfEntries: [PageEntry] = []
         var failed: [String] = []
         for url in panel.urls {
             if url.pathExtension.lowercased() == "pdf" {
@@ -945,7 +985,9 @@ final class PDFEditorModel {
                 if pages.isEmpty {
                     failed.append(url.lastPathComponent)
                 } else {
-                    newEntries += pages.map(PageEntry.init)
+                    let added = pages.map(PageEntry.init)
+                    newEntries += added
+                    pdfEntries += added
                 }
             } else if let page = ImagePageFactory.makePage(from: url, width: max(width, 100)) {
                 newEntries.append(PageEntry(page: page))
@@ -958,6 +1000,7 @@ final class PDFEditorModel {
         }
         guard !newEntries.isEmpty else { return }
         perform(.insert(entries: newEntries, at: below ? index + 1 : index))
+        offerPaperFit(for: pdfEntries)
     }
 
     /// 기준 페이지의 위/아래에 빈 페이지를 추가한다. 크기는 기준 페이지가 화면에 보이는 크기와 같다.

@@ -60,6 +60,7 @@ open -a "$PWD/build/PDFEditor.app" 파일.pdf   # PDF를 지정해서 실행 (�
 - **복제·삭제·회전:** 회전은 90°씩 합니다.
 - **기울기 맞추기:** 스캔한 페이지의 글자를 찾아 수평으로 맞춥니다. (약 15° 이내)
 - **자르기·크기 변경:** 남길 영역을 드래그하거나, A4 같은 규격 또는 mm 단위로 용지 크기를 정합니다.
+- **큰 스캔 맞춤:** 스캔 해상도가 용지 크기로 잘못 저장된 페이지가 있으면, 열거나 추가할 때 A4로 맞출지 물어봅니다.
 - **워터마크·페이지 번호:** 전체 또는 고른 페이지에 넣습니다.
 
 ### 다른 문서로 페이지 보내기
@@ -175,6 +176,7 @@ PDFEditor/
     ├── ImagePageFactory.swift   # 이미지/빈 페이지를 PDF 페이지로 변환
     ├── SignaturePad.swift       # 서명 그리기 / 저장
     ├── AppUpdateChecker.swift   # GitHub 릴리즈 기반 업데이트 확인
+    ├── OversizedPage.swift      # 용지 크기가 잘못 저장된 큰 스캔 페이지 찾기
     ├── DefaultPDFApp.swift      # PDF 기본 앱 확인·변경과 실행 시 안내
     └── AboutView.swift          # 앱 정보 창
 ```
