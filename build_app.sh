@@ -22,6 +22,7 @@ if [ ! -f Resources/AppIcon.icns ]; then
     rm -rf "$ICON_TMP"
 fi
 cp Resources/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
+cp LICENSE "$APP/Contents/Resources/LICENSE.txt"
 codesign --force --deep --sign - "$APP"
 
 echo "빌드 완료: $(pwd)/$APP"
