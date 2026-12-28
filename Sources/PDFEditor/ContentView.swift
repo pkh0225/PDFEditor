@@ -304,6 +304,8 @@ private struct FindBar: View {
             focused = true
         }
         .onChange(of: model.findFocusToken) { _, _ in
+            // 막대가 열린 채 본문에서 고른 글자로 찾으면 검색어가 밖에서 바뀐다.
+            if query != model.findQuery { query = model.findQuery }
             focused = false
             Task { @MainActor in
                 focused = true

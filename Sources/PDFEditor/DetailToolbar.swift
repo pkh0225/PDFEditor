@@ -146,10 +146,10 @@ struct DetailToolbar: View {
             iconButton("oval", help: "타원\n드래그한 두 점을 대각선으로 하는 타원을 그립니다. 안쪽 색은 색 단추의 채우기에서 고릅니다", isOn: model.tool == .ellipse) {
                 model.toggleTool(.ellipse)
             }
-            iconButton("highlighter", help: "형광펜\n드래그하면 시작점과 끝점을 잇는 직선으로 칠합니다", isOn: model.tool == .highlight) {
+            iconButton("highlighter", help: "형광펜\n글자 위에서 드래그하면 글자를 따라, 빈 곳에서는 시작점과 끝점을 잇는 직선으로 칠합니다", isOn: model.tool == .highlight) {
                 model.toggleTool(.highlight)
             }
-            iconButton("underline", help: "밑줄\n드래그하면 시작점과 끝점을 잇는 직선으로 긋습니다", isOn: model.tool == .underline) {
+            iconButton("underline", help: "밑줄\n글자 위에서 드래그하면 글자를 따라, 빈 곳에서는 시작점과 끝점을 잇는 직선으로 긋습니다", isOn: model.tool == .underline) {
                 model.toggleTool(.underline)
             }
             iconButton("note.text", help: "메모\n클릭한 위치에 메모를 넣습니다", isOn: model.tool == .note) {

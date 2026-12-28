@@ -317,17 +317,116 @@ enum AnnotationFactory {
 
     /// 형광펜 두께. 양 끝이 둥근 막대처럼 보이게 굵게 둔다.
     static let highlightWidth: CGFloat = 20
+    /// 형광펜 색의 진하기.
+    private static let highlightStrength: CGFloat = 0.55
+    /// 줄의 앞뒤로 이만큼 떨어진 곳까지 글자 위에서 시작한 것으로 본다. 줄 높이만큼 두되 이 범위를 지킨다.
+    private static let textStartReach: ClosedRange<CGFloat> = 12...30
     /// 밑줄 두께.
     static let underlineWidth: CGFloat = 2
 
     /// 드래그 시작점과 끝점을 잇는 직선. 손글씨처럼 긋고, 결과는 두 점만 남긴다.
     static func makeStraightStroke(from start: CGPoint, to end: CGPoint, underline: Bool, color: NSColor) -> PDFAnnotation? {
         if hypot(end.x - start.x, end.y - start.y) < 4 { return nil }
-        let painted = underline ? color.withAlphaComponent(1) : color.withAlphaComponent(0.55)
+        let painted = underline ? color.withAlphaComponent(1) : color.withAlphaComponent(highlightStrength)
         let width = underline ? underlineWidth : highlightWidth
         let annotation = makeInk(points: [start, end], color: painted, width: width)
         markStrokeRole(annotation, underline ? "underline" : "highlight")
         return annotation
+    }
+
+    /// 형광펜/밑줄을 글자에 칠하기 시작할 지점. 글자 위면 그대로, 줄의 바로 앞이나 뒤면 줄 끝으로 당긴 지점, 글자가 없으면 nil.
+    static func textStart(near point: CGPoint, on page: PDFPage) -> CGPoint? {
+        if page.characterIndex(at: point) != NSNotFound || textLine(at: point, on: page) != nil { return point }
+
+        // 돌린 페이지는 글줄이 페이지 좌표의 세로로 놓인다.
+        let isVertical = page.rotation % 180 != 0
+        // 가까운 줄부터 찾는다. 간격은 좁은 글자를 건너뛰지 않을 만큼 촘촘하게 둔다.
+        for distance in stride(from: CGFloat(2), through: textStartReach.upperBound, by: 2) {
+            for offset in [distance, -distance] {
+                let probe = CGPoint(x: point.x + (isVertical ? 0 : offset), y: point.y + (isVertical ? offset : 0))
+                guard let line = textLine(at: probe, on: page) else { continue }
+                // 큰 글자일수록 더 떨어진 곳까지 받아들인다.
+                let lineHeight = isVertical ? line.width : line.height
+                guard distance <= max(lineHeight, textStartReach.lowerBound) else { continue }
+                // 옆 단의 글자가 함께 잡히지 않도록 시작점을 이 줄 안으로 옮긴다.
+                return CGPoint(
+                    x: min(max(point.x, line.minX + 0.1), line.maxX - 0.1),
+                    y: min(max(point.y, line.minY + 0.1), line.maxY - 0.1))
+            }
+        }
+        return nil
+    }
+
+    /// 이 지점이 들어 있는 글줄의 영역.
+    private static func textLine(at point: CGPoint, on page: PDFPage) -> CGRect? {
+        // 이 메서드는 조금 떨어진 줄도 돌려주므로 영역 안인지 다시 확인한다.
+        guard let line = page.selectionForLine(at: point)?.bounds(for: page), line.contains(point) else { return nil }
+        return line
+    }
+
+    /// 두 지점 사이의 글자를 줄마다 덮는 표준 형광펜/밑줄 주석. 사이에 글자가 없으면 nil.
+    static func makeTextMarkup(on page: PDFPage, from start: CGPoint, to end: CGPoint, underline: Bool, color: NSColor) -> PDFAnnotation? {
+        page.selection(from: start, to: end).flatMap { makeTextMarkup(on: page, selection: $0, underline: underline, color: color) }
+    }
+
+    /// 선택한 글자 중 이 페이지에 있는 부분을 줄마다 덮는 표준 형광펜/밑줄 주석. 이 페이지에 글자가 없으면 nil.
+    static func makeTextMarkup(on page: PDFPage, selection: PDFSelection, underline: Bool, color: NSColor) -> PDFAnnotation? {
+        let lines = selection.selectionsByLine()
+            .filter { line in line.pages.contains { $0 === page } }
+            .map { $0.bounds(for: page) }
+            .filter { !$0.isInfinite && $0.width > 0.5 && $0.height > 0.5 }
+        guard !lines.isEmpty else { return nil }
+
+        let bounds = lines.reduce(CGRect.null) { $0.union($1) }
+        let annotation = PDFAnnotation(bounds: bounds, forType: underline ? .underline : .highlight, withProperties: nil)
+        annotation.color = underline ? color.withAlphaComponent(1) : textHighlightColor(color)
+        annotation.quadrilateralPoints = lines.flatMap { line in
+            quadPoints(of: line.offsetBy(dx: -bounds.minX, dy: -bounds.minY), rotation: page.rotation)
+        }
+        return annotation
+    }
+
+    /// 화면에 보이는 방향으로 왼쪽 위, 오른쪽 위, 왼쪽 아래, 오른쪽 아래. 돌린 페이지에서도 밑줄이 글자 아래에 온다.
+    private static func quadPoints(of rect: CGRect, rotation: Int) -> [NSValue] {
+        let topLeft = CGPoint(x: rect.minX, y: rect.maxY), topRight = CGPoint(x: rect.maxX, y: rect.maxY)
+        let bottomLeft = CGPoint(x: rect.minX, y: rect.minY), bottomRight = CGPoint(x: rect.maxX, y: rect.minY)
+        let points: [CGPoint]
+        switch ((rotation % 360) + 360) % 360 {
+        case 90: points = [bottomLeft, topLeft, bottomRight, topRight]
+        case 180: points = [bottomRight, bottomLeft, topRight, topLeft]
+        case 270: points = [topRight, bottomRight, topLeft, bottomLeft]
+        default: points = [topLeft, topRight, bottomLeft, bottomRight]
+        }
+        return points.map { NSValue(point: $0) }
+    }
+
+    /// 표준 형광펜은 저장하면 투명도가 사라져 색이 진해진다. 투명하게 하는 대신 흰색을 섞어 저장 전후의 색을 같게 한다.
+    static func textHighlightColor(_ color: NSColor) -> NSColor {
+        guard let rgb = color.usingColorSpace(.sRGB) else { return color.withAlphaComponent(1) }
+        func mixed(_ value: CGFloat) -> CGFloat { value * highlightStrength + 1 - highlightStrength }
+        return NSColor(
+            srgbRed: mixed(rgb.redComponent), green: mixed(rgb.greenComponent), blue: mixed(rgb.blueComponent), alpha: 1)
+    }
+
+    /// `textHighlightColor`로 옅게 하기 전의 색.
+    static func baseColor(ofTextHighlight color: NSColor) -> NSColor {
+        guard let rgb = color.usingColorSpace(.sRGB) else { return color }
+        func restored(_ value: CGFloat) -> CGFloat { max((value - 1 + highlightStrength) / highlightStrength, 0) }
+        return NSColor(
+            srgbRed: restored(rgb.redComponent), green: restored(rgb.greenComponent), blue: restored(rgb.blueComponent), alpha: 1)
+    }
+
+    /// 이 지점을 클릭하면 주석이 잡히는가. 여러 줄에 걸친 형광펜/밑줄은 칠한 줄만 본다.
+    static func isHit(_ annotation: PDFAnnotation, at point: CGPoint) -> Bool {
+        guard annotation.bounds.insetBy(dx: -4, dy: -4).contains(point) else { return false }
+        guard isMarkup(annotation), let quads = annotation.quadrilateralPoints, quads.count >= 4 else { return true }
+        let local = CGPoint(x: point.x - annotation.bounds.minX, y: point.y - annotation.bounds.minY)
+        return stride(from: 0, to: quads.count - 3, by: 4).contains { index in
+            let points = quads[index..<index + 4].map(\.pointValue)
+            let xs = points.map(\.x), ys = points.map(\.y)
+            guard let minX = xs.min(), let maxX = xs.max(), let minY = ys.min(), let maxY = ys.max() else { return false }
+            return CGRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY).insetBy(dx: -4, dy: -4).contains(local)
+        }
     }
 
     // MARK: - 메모

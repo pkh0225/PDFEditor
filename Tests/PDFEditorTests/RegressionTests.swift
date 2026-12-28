@@ -88,6 +88,314 @@ final class RegressionTests: XCTestCase {
         }
     }
 
+    // MARK: - 글자를 따라가는 형광펜·밑줄
+
+    /// 보이는 방향으로 세 줄이 있는 페이지. `point`는 보이는 좌표를 페이지 좌표로 옮긴다.
+    private func linesPage(rotation: Int) throws -> (page: PDFPage, point: (CGFloat, CGFloat) -> CGPoint) {
+        let size = rotation % 180 == 0 ? pageSize : CGSize(width: pageSize.height, height: pageSize.width)
+        let transform: CGAffineTransform
+        switch rotation {
+        case 90: transform = CGAffineTransform(a: 0, b: 1, c: -1, d: 0, tx: size.width, ty: 0)
+        case 180: transform = CGAffineTransform(a: -1, b: 0, c: 0, d: -1, tx: size.width, ty: size.height)
+        case 270: transform = CGAffineTransform(a: 0, b: -1, c: 1, d: 0, tx: 0, ty: size.height)
+        default: transform = .identity
+        }
+        let data = NSMutableData()
+        var box = CGRect(origin: .zero, size: size)
+        let context = try XCTUnwrap(CGContext(consumer: XCTUnwrap(CGDataConsumer(data: data)), mediaBox: &box, nil))
+        context.beginPDFPage(nil)
+        context.concatenate(transform)
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: false)
+        for (index, text) in ["Hello world first", "둘째 줄 한글 문장", "third line text"].enumerated() {
+            NSAttributedString(string: text, attributes: [.font: NSFont.systemFont(ofSize: 20)])
+                .draw(at: CGPoint(x: 50, y: 500 - CGFloat(index) * 40))
+        }
+        NSGraphicsContext.restoreGraphicsState()
+        context.endPDFPage()
+        context.closePDF()
+        let page = try XCTUnwrap(PDFDocument(data: data as Data)?.page(at: 0)?.copy() as? PDFPage)
+        page.rotation = rotation
+        return (page, { CGPoint(x: $0, y: $1).applying(transform) })
+    }
+
+    func testTextIsDetectedOnlyUnderGlyphLines() throws {
+        for rotation in [0, 90, 180, 270] {
+            let (page, point) = try linesPage(rotation: rotation)
+            let document = PDFDocument()
+            document.insert(page, at: 0)
+            for (x, y) in [(80, 508), (99, 508), (80, 502), (80, 523)] as [(CGFloat, CGFloat)] {
+                XCTAssertEqual(AnnotationFactory.textStart(near: point(x, y), on: page), point(x, y), "\(rotation) \(x),\(y)")
+            }
+            for (x, y) in [(300, 508), (215, 508), (22, 508), (80, 492), (200, 100)] as [(CGFloat, CGFloat)] {
+                XCTAssertNil(AnnotationFactory.textStart(near: point(x, y), on: page), "\(rotation) \(x),\(y)")
+            }
+        }
+    }
+
+    /// 줄 앞에서 시작하면 첫 글자부터, 줄 뒤에서 거꾸로 끌면 마지막 글자까지 칠한다.
+    func testMarkupStartsSlightlyOutsideLine() throws {
+        for rotation in [0, 90, 180, 270] {
+            let (page, point) = try linesPage(rotation: rotation)
+            let document = PDFDocument()
+            document.insert(page, at: 0)
+            for (from, to, expected) in [(30, 97, "Hello"), (45, 97, "Hello"), (190, 154, "first"), (207, 154, "first")] as [(CGFloat, CGFloat, String)] {
+                let label = "\(rotation) \(from)"
+                let start = try XCTUnwrap(AnnotationFactory.textStart(near: point(from, 508), on: page), label)
+                let text = page.selection(from: start, to: point(to, 508))?.string
+                XCTAssertEqual(text?.trimmingCharacters(in: .whitespaces), expected, label)
+            }
+        }
+    }
+
+    func testTextMarkupCoversLinesAndSurvivesSaving() throws {
+        for rotation in [0, 90, 180, 270] {
+            for underline in [false, true] {
+                let label = "rotation \(rotation), underline \(underline)"
+                let (page, point) = try linesPage(rotation: rotation)
+                let document = PDFDocument()
+                document.insert(page, at: 0)
+                func make(_ start: CGPoint, _ end: CGPoint) -> PDFAnnotation? {
+                    AnnotationFactory.makeTextMarkup(on: page, from: start, to: end, underline: underline, color: .red)
+                }
+                XCTAssertNil(make(point(200, 100), point(300, 100)), label)
+                XCTAssertEqual(make(point(70, 508), point(140, 508))?.quadrilateralPoints?.count, 4, label)
+
+                let annotation = try XCTUnwrap(make(point(100, 508), point(90, 428)), label)
+                XCTAssertEqual(annotation.quadrilateralPoints?.count, 12, label)
+                XCTAssertEqual(make(point(90, 428), point(100, 508))?.bounds, annotation.bounds, label)
+                // 첫 줄 앞부분과 줄 사이는 칠하지 않았으므로 잡히지 않는다.
+                XCTAssertTrue(AnnotationFactory.isHit(annotation, at: point(150, 508)), label)
+                XCTAssertFalse(AnnotationFactory.isHit(annotation, at: point(65, 508)), label)
+
+                page.addAnnotation(annotation)
+                let center = try coloredCenter(page)
+                let savedDocument = try XCTUnwrap(PDFDocument(data: XCTUnwrap(document.dataRepresentation())))
+                let saved = try XCTUnwrap(savedDocument.page(at: 0))
+                let reopened = try XCTUnwrap(saved.annotations.first)
+                XCTAssertTrue(underline ? AnnotationFactory.isUnderline(reopened) : AnnotationFactory.isHighlight(reopened), label)
+                XCTAssertEqual(reopened.quadrilateralPoints?.count, 12, label)
+                XCTAssertTrue(AnnotationFactory.isSame(reopened.color, annotation.color), label)
+                let savedCenter = try coloredCenter(saved)
+                XCTAssertEqual(savedCenter.x, center.x, accuracy: 0.01, label)
+                XCTAssertEqual(savedCenter.y, center.y, accuracy: 0.01, label)
+
+                // 어느 방향으로 돌려도 똑바로 놓인 페이지와 같은 자리에 보인다. (밑줄은 글자 아래)
+                let (upright, uprightPoint) = try linesPage(rotation: 0)
+                let uprightDocument = PDFDocument()
+                uprightDocument.insert(upright, at: 0)
+                upright.addAnnotation(try XCTUnwrap(AnnotationFactory.makeTextMarkup(
+                    on: upright, from: uprightPoint(100, 508), to: uprightPoint(90, 428), underline: underline, color: .red)))
+                let expected = try coloredCenter(upright)
+                XCTAssertEqual(center.x, expected.x, accuracy: 0.01, label)
+                XCTAssertEqual(center.y, expected.y, accuracy: 0.01, label)
+            }
+        }
+    }
+
+    func testTextHighlightColorRoundTrips() {
+        for color in [AnnotationFactory.defaultMarkupColor, .yellow, .black] {
+            let base = AnnotationFactory.baseColor(ofTextHighlight: AnnotationFactory.textHighlightColor(color))
+            XCTAssertTrue(AnnotationFactory.isSame(base, color))
+        }
+    }
+
+    func testDraggingMarkupFollowsTextOrDrawsStraightLineAndUndoes() throws {
+        for (tool, isText) in [(EditTool.highlight, true), (.underline, true), (.highlight, false), (.underline, false)] {
+            let (page, point) = try linesPage(rotation: 0)
+            let document = PDFDocument()
+            document.insert(page, at: 0)
+            let model = PDFEditorModel()
+            model.open(url: try write(document))
+            let target = try XCTUnwrap(model.entries.first).page
+            let view = model.pdfView
+            view.frame = CGRect(x: 0, y: 0, width: 700, height: 900)
+            let window = NSWindow(contentRect: view.frame, styleMask: [.titled], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.contentView = view
+            view.layoutDocumentView()
+            view.layoutSubtreeIfNeeded()
+            model.toggleTool(tool)
+
+            func mouse(_ type: NSEvent.EventType, _ pagePoint: CGPoint) throws -> NSEvent {
+                try XCTUnwrap(NSEvent.mouseEvent(
+                    with: type, location: view.convert(view.convert(pagePoint, from: target), to: nil), modifierFlags: [],
+                    timestamp: 0, windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+            }
+            // 빈 곳에서 시작하면 글자 위에서 끝나도 직선이다.
+            let start = isText ? point(100, 508) : point(300, 508), end = point(90, 428)
+            view.mouseDown(with: try mouse(.leftMouseDown, start))
+            view.mouseDragged(with: try mouse(.leftMouseDragged, point(150, 470)))
+            view.mouseDragged(with: try mouse(.leftMouseDragged, end))
+            XCTAssertEqual(target.annotations.count, 1)
+            view.mouseUp(with: try mouse(.leftMouseUp, end))
+
+            let annotation = try XCTUnwrap(target.annotations.first)
+            XCTAssertEqual(target.annotations.count, 1)
+            XCTAssertEqual(AnnotationFactory.isMarkup(annotation), isText)
+            XCTAssertEqual(AnnotationFactory.isInk(annotation), !isText)
+            model.undo()
+            XCTAssertTrue(target.annotations.isEmpty)
+            model.redo()
+            XCTAssertEqual(target.annotations.count, 1)
+            window.contentView = nil
+            window.close()
+        }
+    }
+
+    func testContextMenuMarksSelectedTextOnEveryPage() throws {
+        let document = PDFDocument()
+        for index in 0..<2 { document.insert(try linesPage(rotation: 0).page, at: index) }
+        let model = PDFEditorModel()
+        model.open(url: try write(document))
+        let view = model.pdfView
+        view.frame = CGRect(x: 0, y: 0, width: 700, height: 900)
+        let window = NSWindow(contentRect: view.frame, styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = view
+        defer {
+            window.contentView = nil
+            window.close()
+        }
+        view.layoutDocumentView()
+        view.layoutSubtreeIfNeeded()
+        let pages = model.entries.map(\.page)
+        let titles = ["형광펜 칠하기", "밑줄 칠하기"]
+
+        func menu() throws -> NSMenu {
+            let event = try XCTUnwrap(NSEvent.mouseEvent(
+                with: .rightMouseDown, location: view.convert(view.convert(CGPoint(x: 80, y: 508), from: pages[0]), to: nil),
+                modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+            return view.menu(for: event) ?? NSMenu()
+        }
+        func select(_ lastPage: Int) throws {
+            view.setCurrentSelection(try XCTUnwrap(model.document?.selection(
+                from: pages[0], at: CGPoint(x: 51, y: 508), to: pages[lastPage], at: CGPoint(x: 90, y: 428))), animate: false)
+        }
+
+        for (index, title) in titles.enumerated() {
+            for lastPage in [0, 1] {
+                try select(lastPage)
+                let menu = try menu()
+                XCTAssertEqual(menu.items.prefix(2).map(\.title), titles)
+                menu.performActionForItem(at: try XCTUnwrap(menu.items.firstIndex { $0.title == title }))
+
+                let counts = lastPage == 0 ? [1, 0] : [1, 1]
+                XCTAssertEqual(pages.map(\.annotations.count), counts, title)
+                for annotation in pages.flatMap(\.annotations) {
+                    XCTAssertEqual(AnnotationFactory.isUnderline(annotation), index == 1)
+                    XCTAssertEqual(AnnotationFactory.isHighlight(annotation), index == 0)
+                    XCTAssertEqual(annotation.quadrilateralPoints?.count, 12)
+                }
+                XCTAssertTrue(view.currentSelection?.string?.isEmpty ?? true)
+                model.undo()
+                XCTAssertEqual(pages.map(\.annotations.count), [0, 0], title)
+                model.redo()
+                XCTAssertEqual(pages.map(\.annotations.count), counts, title)
+                model.undo()
+            }
+        }
+
+        // 주석을 넣을 수 없는 문서에는 나오지 않는다.
+        try select(0)
+        view.allowsAnnotationEditing = false
+        XCTAssertFalse(try menu().items.contains { titles.contains($0.title) })
+        view.allowsAnnotationEditing = true
+        view.clearSelection()
+        // 선택 없이 우클릭하면 PDFKit이 낱말을 고를 수 있으므로, 선택이 있을 때만 나오는지 본다.
+        let shown = try menu().items.contains { titles.contains($0.title) }
+        XCTAssertEqual(shown, view.currentSelection?.string?.isEmpty == false)
+    }
+
+    func testContextMenuFindsSelectedTextFromSelectedPlace() throws {
+        let document = PDFDocument()
+        for index in 0..<3 { document.insert(try linesPage(rotation: 0).page, at: index) }
+        let model = PDFEditorModel()
+        model.open(url: try write(document))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1000, height: 800), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: ContentView(model: model))
+        window.orderFront(nil)
+        defer { window.close() }
+        let view = model.pdfView
+        let pages = model.entries.map(\.page)
+        func wait(until condition: () -> Bool) {
+            let limit = Date().addingTimeInterval(5)
+            repeat { RunLoop.main.run(until: Date().addingTimeInterval(0.05)) } while !condition() && Date() < limit
+        }
+        func fields(in root: NSView?) -> [NSTextField] {
+            guard let root else { return [] }
+            return ((root as? NSTextField).map { [$0] } ?? []) + root.subviews.flatMap { fields(in: $0) }
+        }
+        func findItem() throws -> (menu: NSMenu, index: Int)? {
+            let event = try XCTUnwrap(NSEvent.mouseEvent(
+                with: .rightMouseDown, location: view.convert(CGPoint(x: view.bounds.midX, y: view.bounds.midY), to: nil),
+                modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+            let menu = try XCTUnwrap(view.menu(for: event))
+            return menu.items.firstIndex { $0.title.hasPrefix("문서에서 “") }.map { (menu, $0) }
+        }
+        func find(page: Int, from: CGPoint, to: CGPoint, title: String) throws {
+            view.setCurrentSelection(pages[page].selection(from: from, to: to), animate: false)
+            let item = try XCTUnwrap(try findItem())
+            XCTAssertEqual(item.menu.items[item.index].title, title)
+            item.menu.performActionForItem(at: item.index)
+            wait { !model.isSearching }
+        }
+        wait { view.window != nil }
+
+        // 찾기 막대가 닫혀 있을 때: 두 번째 페이지에서 고르면 그 자리가 현재 결과다.
+        try find(page: 1, from: CGPoint(x: 51, y: 508), to: CGPoint(x: 97, y: 508), title: "문서에서 “Hello” 찾기")
+        XCTAssertTrue(model.isFindPresented)
+        XCTAssertEqual(model.findQuery, "Hello")
+        XCTAssertEqual(model.findMatchCount, 3)
+        XCTAssertEqual(model.findMatchPosition, 1)
+        XCTAssertTrue(view.currentSelection?.pages.first === pages[1])
+        wait { fields(in: window.contentView).contains { $0.stringValue == "Hello" } }
+        XCTAssertTrue(fields(in: window.contentView).contains { $0.stringValue == "Hello" })
+        model.findNext()
+        XCTAssertEqual(model.findMatchPosition, 2)
+
+        // 열려 있을 때: 검색 칸의 글자도 바뀌고, 여러 줄은 한 줄로, 메뉴의 긴 글자는 줄여 보인다.
+        try find(page: 2, from: CGPoint(x: 51, y: 508), to: CGPoint(x: 184, y: 468), title: "문서에서 “Hello world first 둘째…” 찾기")
+        XCTAssertEqual(model.findQuery, "Hello world first 둘째 줄 한글 문장")
+        XCTAssertEqual(model.findMatchCount, 3)
+        XCTAssertEqual(model.findMatchPosition, 2)
+        wait { fields(in: window.contentView).contains { $0.stringValue == model.findQuery } }
+        XCTAssertTrue(fields(in: window.contentView).contains { $0.stringValue == model.findQuery })
+
+        // 같은 글자를 다른 자리에서 다시 찾아도 그 자리에서 시작한다.
+        try find(page: 0, from: CGPoint(x: 51, y: 508), to: CGPoint(x: 184, y: 468), title: "문서에서 “Hello world first 둘째…” 찾기")
+        XCTAssertEqual(model.findMatchPosition, 0)
+
+        // 찾기는 문서를 바꾸지 않으므로 주석이 제한돼도 나오고, 여러 페이지에 걸친 선택에는 나오지 않는다.
+        view.allowsAnnotationEditing = false
+        XCTAssertNotNil(try findItem())
+        view.setCurrentSelection(try XCTUnwrap(model.document?.selection(
+            from: pages[0], at: CGPoint(x: 51, y: 508), to: pages[1], at: CGPoint(x: 90, y: 428))), animate: false)
+        XCTAssertNil(try findItem())
+    }
+
+    /// 주석이 있을 때와 없을 때 달라진 부분의 중심. 좌표는 0~1이다.
+    private func coloredCenter(_ page: PDFPage) throws -> CGPoint {
+        var painted: [Int] = []
+        try scan(page) { _, _, value in painted.append(value) }
+        let annotations = page.annotations
+        annotations.forEach { page.removeAnnotation($0) }
+        defer { annotations.forEach { page.addAnnotation($0) } }
+
+        var x = 0.0, y = 0.0, count = 0.0, index = 0
+        try scan(page) { px, py, value in
+            // 얇은 선의 흐린 가장자리가 결과를 좌우하지 않게, 달라진 정도만큼 센다.
+            let weight = Double(abs(value - painted[index]))
+            x += px * weight
+            y += py * weight
+            count += weight
+            index += 1
+        }
+        XCTAssertGreaterThan(count, 0)
+        return CGPoint(x: x / max(count, 1), y: y / max(count, 1))
+    }
+
     // MARK: - 지나치게 큰 스캔
 
     func testOversizedScanIsDetected() throws {

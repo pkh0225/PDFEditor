@@ -244,6 +244,8 @@ final class PDFEditorModel {
     }
     /// 현재 일치를 화면에 보여 준 뒤인가. 입력 중에는 아직 아니다.
     @ObservationIgnored private var findDidReveal = false
+    /// 선택한 글자로 찾을 때, 첫 결과로 삼을 자리.
+    @ObservationIgnored private var findAnchor: (page: PDFPage, location: Int)?
     /// PDFView의 현재 배율 (1.0 = 100%)
     private(set) var scaleFactor: CGFloat = 1
     /// 창에 맞추는 방식. 문서를 열면 너비 맞춤으로 시작한다.
@@ -1725,6 +1727,15 @@ final class PDFEditorModel {
         pdfView.onStraightStroke = { [weak self] page, start, end, underline in
             self?.addStraightStroke(on: page, from: start, to: end, underline: underline)
         }
+        pdfView.onTextMarkup = { [weak self] page, start, end, underline in
+            self?.addTextMarkup(on: page, from: start, to: end, underline: underline)
+        }
+        pdfView.onMarkSelection = { [weak self] selection, underline in
+            self?.markSelection(selection, underline: underline)
+        }
+        pdfView.onFindSelection = { [weak self] query, selection in
+            self?.find(query, from: selection)
+        }
         pdfView.onShape = { [weak self] page, kind, start, end in
             self?.addShape(kind, on: page, from: start, to: end)
         }
@@ -1886,6 +1897,30 @@ final class PDFEditorModel {
         }
     }
 
+    /// 드래그 시작점과 끝점 사이의 글자에 칠하는 형광펜 또는 밑줄.
+    private func addTextMarkup(on page: PDFPage, from start: CGPoint, to end: CGPoint, underline: Bool) {
+        if let entry = entry(for: page),
+           let annotation = AnnotationFactory.makeTextMarkup(
+            on: page, from: start, to: end, underline: underline, color: markupColor) {
+            perform(.addAnnotation(annotation: annotation, entry: entry))
+        }
+    }
+
+    /// 선택한 글자에 형광펜 또는 밑줄을 칠한다. 여러 페이지에 걸쳐도 한 번에 되돌린다.
+    private func markSelection(_ selection: PDFSelection, underline: Bool) {
+        guard requireAnnotationEditing() else { return }
+        let edits: [PageEdit] = selection.pages.compactMap { page in
+            guard let entry = entry(for: page),
+                  let annotation = AnnotationFactory.makeTextMarkup(
+                    on: page, selection: selection, underline: underline, color: markupColor) else { return nil }
+            return .addAnnotation(annotation: annotation, entry: entry)
+        }
+        guard let first = edits.first else { return }
+        perform(edits.count == 1 ? first : .batch(edits))
+        // 선택 표시가 칠한 색을 가리지 않게 한다.
+        pdfView.clearSelection()
+    }
+
     /// 드래그 시작점과 끝점으로 직선, 화살표, 사각형, 원, 타원을 넣는다.
     private func addShape(_ shape: DrawnShape, on page: PDFPage, from start: CGPoint, to end: CGPoint) {
         if let entry = entry(for: page),
@@ -1921,11 +1956,14 @@ final class PDFEditorModel {
 
     private func editMarkupColor(of annotation: PDFAnnotation, on page: PDFPage) {
         let from = AnnotationFactory.snapshot(of: annotation)
+        let isHighlight = AnnotationFactory.isHighlight(annotation)
+        let current = from.color.map { isHighlight ? AnnotationFactory.baseColor(ofTextHighlight: $0) : $0 } ?? markupColor
         guard let entry = entry(for: page),
               let color = TextPrompt.runColor(
                 title: "색 변경", message: "형광펜/밑줄 색을 고르세요",
-                initial: from.color ?? markupColor) else { return }
-        let painted = AnnotationFactory.isHighlight(annotation) ? color.withAlphaComponent(0.45) : color.withAlphaComponent(1)
+                initial: current),
+              !AnnotationFactory.isSame(color, current) else { return }
+        let painted = isHighlight ? AnnotationFactory.textHighlightColor(color) : color.withAlphaComponent(1)
         guard !AnnotationFactory.isSame(from.color, painted) else { return }
         var to = from
         to.color = painted
@@ -2015,6 +2053,19 @@ final class PDFEditorModel {
         isSearching = false
         searchProgress = nil
         revealsWhenFound = false
+        findAnchor = nil
+    }
+
+    /// 본문에서 선택한 글자를 찾는다. 선택한 자리를 현재 결과로 삼아 화면이 다른 페이지로 튀지 않게 한다.
+    private func find(_ query: String, from selection: PDFSelection) {
+        guard document != nil else { return }
+        findQuery = query
+        findDidReveal = false
+        findAnchor = selection.pages.first.map { ($0, selection.range(at: 0, on: $0).location) }
+        revealsWhenFound = true
+        isFindPresented = true
+        findFocusToken += 1
+        refreshFindMatches(resetIndex: true, reveal: false)
     }
 
     func updateFindQuery(_ query: String) {
@@ -2023,6 +2074,7 @@ final class PDFEditorModel {
         findQuery = query
         findDidReveal = false
         revealsWhenFound = false
+        findAnchor = nil
         refreshFindMatches(resetIndex: true, reveal: false)
     }
 
@@ -2151,6 +2203,13 @@ final class PDFEditorModel {
         }
         if resetIndex || findMatchPosition >= findMatches.count {
             findMatchPosition = 0
+        }
+        if let anchor = findAnchor {
+            findAnchor = nil
+            findMatchPosition = findMatches.firstIndex { match in
+                guard match.page === anchor.page, let range = match.selection?.range(at: 0, on: match.page) else { return false }
+                return NSMaxRange(range) > anchor.location
+            } ?? 0
         }
         pdfView.highlightedSelections = findMatches.compactMap { $0.selection?.copy() as? PDFSelection }
         showRecognizedMatches()

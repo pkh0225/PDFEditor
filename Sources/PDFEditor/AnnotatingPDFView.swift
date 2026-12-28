@@ -61,6 +61,12 @@ final class AnnotatingPDFView: PDFView {
     var onStroke: ((PDFPage, [CGPoint]) -> Void)?
     /// 시작점과 끝점으로 보정한 형광펜/밑줄. 마지막 값이 밑줄이면 true.
     var onStraightStroke: ((PDFPage, CGPoint, CGPoint, Bool) -> Void)?
+    /// 글자 위에서 시작한 형광펜/밑줄. 두 지점 사이의 글자에 칠한다. 마지막 값이 밑줄이면 true.
+    var onTextMarkup: ((PDFPage, CGPoint, CGPoint, Bool) -> Void)?
+    /// 우클릭 메뉴에서 선택한 글자를 칠할 때. 마지막 값이 밑줄이면 true.
+    var onMarkSelection: ((PDFSelection, Bool) -> Void)?
+    /// 우클릭 메뉴에서 선택한 글자를 찾을 때: (검색어, 선택한 자리)
+    var onFindSelection: ((String, PDFSelection) -> Void)?
     /// 시작점과 끝점으로 그린 직선, 화살표, 사각형, 원, 타원.
     var onShape: ((PDFPage, DrawnShape, CGPoint, CGPoint) -> Void)?
     var onPlaceNote: ((PDFPage, CGPoint) -> Void)?
@@ -94,8 +100,8 @@ final class AnnotatingPDFView: PDFView {
         /// `originPage`/`original`: 드래그를 시작한 페이지와 영역, `page`: 지금 주석이 올라가 있는 페이지,
         /// `grab`: 주석 왼쪽 아래 모서리에서 마우스를 잡은 지점까지의 거리
         case move(annotation: PDFAnnotation, originPage: PDFPage, original: CGRect, page: PDFPage, grab: CGPoint)
-        /// 형광펜/밑줄: 시작점과 현재 끝점, 미리보기 선
-        case markup(page: PDFPage, start: CGPoint, end: CGPoint, preview: PDFAnnotation?)
+        /// 형광펜/밑줄: 글자 위에서 시작했는지, 시작점과 현재 끝점, 미리보기
+        case markup(page: PDFPage, onText: Bool, start: CGPoint, end: CGPoint, preview: PDFAnnotation?)
         /// 직선/화살표/사각형/원/타원: 시작점과 현재 끝점, 미리보기
         case shape(page: PDFPage, kind: DrawnShape, start: CGPoint, end: CGPoint, preview: PDFAnnotation?)
         /// 이미지·도형 모서리: 중심을 기준으로 비율을 유지하며 키운다
@@ -193,7 +199,8 @@ final class AnnotatingPDFView: PDFView {
 
         case .highlight, .underline:
             if let (page, point) = pagePoint(for: viewPoint) {
-                drag = .markup(page: page, start: point, end: point, preview: nil)
+                let textStart = AnnotationFactory.textStart(near: point, on: page)
+                drag = .markup(page: page, onText: textStart != nil, start: textStart ?? point, end: point, preview: nil)
             }
 
         case .line, .arrow, .rectangle, .roundedRectangle, .circle, .ellipse:
@@ -309,12 +316,12 @@ final class AnnotatingPDFView: PDFView {
             annotationsChanged(on: page)
             refreshSelectionDisplay()
 
-        case let .markup(page, start, _, preview):
+        case let .markup(page, onText, start, _, preview):
             let end = convert(viewPoint, to: page)
             if let preview { page.removeAnnotation(preview) }
-            let next = straightPreview(on: page, from: start, to: end)
+            let next = markupPreview(on: page, onText: onText, from: start, to: end)
             annotationsChanged(on: page)
-            drag = .markup(page: page, start: start, end: end, preview: next)
+            drag = .markup(page: page, onText: onText, start: start, end: end, preview: next)
 
         case let .shape(page, kind, start, _, preview):
             let end = convert(viewPoint, to: page)
@@ -358,12 +365,17 @@ final class AnnotatingPDFView: PDFView {
                 commitStampEdit(annotation, on: page)
             }
 
-        case let .markup(page, start, end, preview):
+        case let .markup(page, onText, start, end, preview):
             if let preview {
                 page.removeAnnotation(preview)
                 annotationsChanged(on: page)
             }
-            onStraightStroke?(page, start, end, tool == .underline)
+            if onText {
+                onTextMarkup?(page, start, end, tool == .underline)
+            }
+            else {
+                onStraightStroke?(page, start, end, tool == .underline)
+            }
 
         case let .shape(page, kind, start, end, preview):
             if let preview {
@@ -414,7 +426,47 @@ final class AnnotatingPDFView: PDFView {
             }
             break
         }
+        addSelectionItems(to: menu)
         return menu
+    }
+
+    /// 선택한 글자가 있으면 메뉴 맨 위에 형광펜/밑줄 칠하기와 찾기를 넣는다.
+    private func addSelectionItems(to menu: NSMenu) {
+        var items: [NSMenuItem] = []
+        if allowsAnnotationEditing, currentSelection?.string?.isEmpty == false {
+            items.append(NSMenuItem(title: "형광펜 칠하기", action: #selector(highlightSelection(_:)), keyEquivalent: ""))
+            items.append(NSMenuItem(title: "밑줄 칠하기", action: #selector(underlineSelection(_:)), keyEquivalent: ""))
+        }
+        if let query = selectedQuery {
+            let shown = query.count > 20 ? query.prefix(20) + "…" : query
+            items.append(NSMenuItem(title: "문서에서 “\(shown)” 찾기", action: #selector(findSelection(_:)), keyEquivalent: ""))
+        }
+        guard !items.isEmpty else { return }
+        items.forEach { $0.target = self }
+        if !menu.items.isEmpty { menu.insertItem(.separator(), at: 0) }
+        for item in items.reversed() { menu.insertItem(item, at: 0) }
+    }
+
+    /// 선택한 글자로 만든 한 줄 검색어. 찾기는 페이지마다 하므로 여러 페이지에 걸친 선택은 nil.
+    /// 검색 칸에 들어간 글자는 복사할 수 있으므로 복사가 제한된 문서에서도 nil.
+    private var selectedQuery: String? {
+        guard document?.allowsCopying != false, let selection = currentSelection, selection.pages.count == 1 else { return nil }
+        let query = (selection.string ?? "").split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        return query.isEmpty ? nil : query
+    }
+
+    @objc private func findSelection(_ sender: Any?) {
+        guard let query = selectedQuery, let selection = currentSelection else { return }
+        onFindSelection?(query, selection)
+    }
+
+    @objc private func highlightSelection(_ sender: Any?) { markSelection(underline: false) }
+
+    @objc private func underlineSelection(_ sender: Any?) { markSelection(underline: true) }
+
+    private func markSelection(underline: Bool) {
+        guard let selection = currentSelection else { return }
+        onMarkSelection?(selection, underline)
     }
 
     // MARK: - 키보드 / 커서
@@ -688,10 +740,12 @@ final class AnnotatingPDFView: PDFView {
         return result
     }
 
-    /// 시작점과 끝점을 잇는 미리보기 선. 너무 짧으면 그리지 않는다.
-    private func straightPreview(on page: PDFPage, from start: CGPoint, to end: CGPoint) -> PDFAnnotation? {
-        let annotation = AnnotationFactory.makeStraightStroke(
-            from: start, to: end, underline: tool == .underline, color: markupColor)
+    /// 형광펜/밑줄 미리보기. 글자 위에서 시작했으면 글자에, 아니면 두 점을 잇는 직선으로 그린다.
+    private func markupPreview(on page: PDFPage, onText: Bool, from start: CGPoint, to end: CGPoint) -> PDFAnnotation? {
+        let underline = tool == .underline
+        let annotation = onText
+            ? AnnotationFactory.makeTextMarkup(on: page, from: start, to: end, underline: underline, color: markupColor)
+            : AnnotationFactory.makeStraightStroke(from: start, to: end, underline: underline, color: markupColor)
         if let annotation { page.addAnnotation(annotation) }
         return annotation
     }
@@ -724,7 +778,7 @@ final class AnnotatingPDFView: PDFView {
     private func editableAnnotation(on page: PDFPage, at point: CGPoint) -> PDFAnnotation? {
         guard allowsAnnotationEditing else { return nil }
         return page.annotations.reversed().first {
-            AnnotationFactory.isEditable($0) && $0.bounds.insetBy(dx: -4, dy: -4).contains(point)
+            AnnotationFactory.isEditable($0) && AnnotationFactory.isHit($0, at: point)
         }
     }
 }
