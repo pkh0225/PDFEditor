@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// 오른쪽 상세 화면 위쪽 툴바:
-/// 왼쪽 패널 · 실행 취소 · 페이지 편집 · 찾기 · 내보내기, 그 아래에 펼치는 주석 도구
+/// 왼쪽에 왼쪽 패널 · 실행 취소, 가운데에 페이지 편집 · 찾기, 오른쪽에 내보내기, 그 아래에 펼치는 주석 도구
 struct DetailToolbar: View {
     /// 화면과 기능에서 사용하는 PDF 편집 상태다.
     let model: PDFEditorModel
@@ -14,9 +14,13 @@ struct DetailToolbar: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 2) {
-                viewControls
-                Spacer(minLength: 0)
-                fileControls
+                // 양옆이 남는 너비를 똑같이 나눠 가져야 가운데 묶음이 정중앙에 온다.
+                HStack(spacing: 2) { leadingControls }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                HStack(spacing: 2) { centerControls }
+                    .fixedSize()
+                HStack(spacing: 2) { fileControls }
+                    .frame(maxWidth: .infinity, alignment: .trailing)
             }
             .padding(.horizontal, 8)
             .frame(maxWidth: .infinity)
@@ -40,10 +44,10 @@ struct DetailToolbar: View {
         .background(.bar)
     }
 
-    // MARK: - 보기 / 페이지
+    // MARK: - 보기 / 실행 취소
 
     @ViewBuilder
-    private var viewControls: some View {
+    private var leadingControls: some View {
         iconButton("sidebar.left", help: "왼쪽 패널\n페이지와 목차가 있는 왼쪽 패널을 닫거나 엽니다.", isOn: model.showsSidebar) {
             model.setSidebar(!model.showsSidebar)
         }
@@ -51,7 +55,12 @@ struct DetailToolbar: View {
             .disabled(!model.canUndo)
         iconButton("arrow.uturn.forward", help: "다시 실행 (⇧⌘Z)\n되돌린 편집을 다시 적용합니다.") { model.redo() }
             .disabled(!model.canRedo)
-        separator
+    }
+
+    // MARK: - 페이지 편집 / 찾기
+
+    @ViewBuilder
+    private var centerControls: some View {
         iconButton("rotate.left", help: "왼쪽 회전\n현재 페이지 또는 선택한 페이지를 왼쪽으로 90° 돌립니다.") { model.rotateCurrentPage(left: true) }
         iconButton("rotate.right", help: "오른쪽 회전\n현재 페이지 또는 선택한 페이지를 오른쪽으로 90° 돌립니다.") { model.rotateCurrentPage() }
         separator

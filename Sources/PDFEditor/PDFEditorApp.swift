@@ -13,6 +13,51 @@ private struct DocumentWindowContent: View {
     }
 }
 
+/// 창 어디에든 끌어다 놓은 PDF 파일을 받는다.
+/// 안쪽 뷰가 받지 않는 드래그는 AppKit이 상위 뷰로 넘기므로, 창의 가장 바깥 뷰에서 처리한다.
+final class FileDropHostingView<Content: View>: NSHostingView<Content> {
+    var onDropPDFs: (([URL]) -> Void)?
+
+    required init(rootView: Content) {
+        super.init(rootView: rootView)
+        registerForDraggedTypes([.fileURL])
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {
+        canDrop(sender) ? .copy : super.draggingEntered(sender)
+    }
+
+    override func draggingUpdated(_ sender: any NSDraggingInfo) -> NSDragOperation {
+        canDrop(sender) ? .copy : super.draggingUpdated(sender)
+    }
+
+    override func prepareForDragOperation(_ sender: any NSDraggingInfo) -> Bool {
+        canDrop(sender) || super.prepareForDragOperation(sender)
+    }
+
+    override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
+        guard canDrop(sender) else { return super.performDragOperation(sender) }
+        let urls = pdfURLs(in: sender)
+        // 암호 창이 떠 있는 동안 파일을 끌어온 앱이 멈추지 않도록 드롭을 끝낸 뒤에 연다.
+        Task { [weak self] in
+            self?.onDropPDFs?(urls)
+        }
+        return true
+    }
+
+    /// 설정 창이나 알림창이 떠 있는 동안에는 받지 않는다.
+    private func canDrop(_ sender: any NSDraggingInfo) -> Bool {
+        window?.attachedSheet == nil && NSApp.modalWindow == nil && !pdfURLs(in: sender).isEmpty
+    }
+
+    private func pdfURLs(in sender: any NSDraggingInfo) -> [URL] {
+        let objects = sender.draggingPasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true])
+        return (objects as? [URL] ?? []).filter { $0.pathExtension.lowercased() == "pdf" }
+    }
+}
+
 @MainActor
 /// 독립 편집 모델을 문서 창에 연결한다.
 private final class DocumentWindowController: NSWindowController {
@@ -30,9 +75,14 @@ private final class DocumentWindowController: NSWindowController {
         window.tabbingMode = .preferred
         window.isReleasedWhenClosed = false
         window.delegate = delegate
-        window.contentView = NSHostingView(rootView: DocumentWindowContent(model: model, onTitle: { [weak window] title in
+        let content = FileDropHostingView(rootView: DocumentWindowContent(model: model, onTitle: { [weak window] title in
             window?.title = title
         }))
+        content.onDropPDFs = { [weak delegate, weak window] urls in
+            NSApp.activate(ignoringOtherApps: true)
+            delegate?.open(urls, in: window)
+        }
+        window.contentView = content
         if let saved = UserDefaults.standard.string(forKey: "PDFEditorWindowFrame") {
             window.setFrame(NSRectFromString(saved), display: false)
             // 연결된 화면 밖에 저장된 창은 화면 가운데로 옮긴다.
@@ -107,6 +157,7 @@ final class DocumentCoordinator: NSObject, NSApplicationDelegate, NSWindowDelega
     private var hasShownDocument = false
     private var aboutWindow: NSWindow?
     private let updateChecker = AppUpdateChecker()
+    let defaultPDFApp = DefaultPDFApp()
     private let recentMenu = NSMenu(title: "최근 파일 열기")
     /// 최근 연 파일 목록. 시스템이 관리하며 앱을 다시 켜도 유지된다.
     var recentURLs: () -> [URL] = { NSDocumentController.shared.recentDocumentURLs }
@@ -131,7 +182,8 @@ final class DocumentCoordinator: NSObject, NSApplicationDelegate, NSWindowDelega
                 if controller.model.document != nil { show(controller, in: active?.window) }
             }
             if controllers.isEmpty { newTab(in: nil) }
-            // 복구 안내와 겹치지 않도록 복구 처리가 끝난 뒤 확인한다.
+            // 복구 안내와 겹치지 않도록 복구 처리가 끝난 뒤 차례로 확인한다.
+            await defaultPDFApp.promptOnLaunch()
             updateChecker.checkOnLaunch()
         }
     }
@@ -216,6 +268,17 @@ final class DocumentCoordinator: NSObject, NSApplicationDelegate, NSWindowDelega
         if controller.model.document != nil { show(controller, in: anchor) }
     }
 
+    /// 여러 파일을 순서대로 탭에 연다.
+    func open(_ urls: [URL], in anchor: NSWindow?) {
+        var anchor = anchor
+        for url in urls {
+            let wasOpen = controller(for: url) != nil
+            open(url, in: anchor)
+            // 다음 파일의 탭이 방금 연 탭 뒤에 오게 한다. 이미 열려 있던 탭은 다른 창에 있을 수 있어 기준으로 삼지 않는다.
+            if !wasOpen, let opened = controller(for: url)?.window { anchor = opened }
+        }
+    }
+
     func windowShouldClose(_ sender: NSWindow) -> Bool {
         guard let controller = controllers.first(where: { $0.window === sender }) else { return true }
         return controller.model.confirmDiscardIfNeeded()
@@ -259,6 +322,9 @@ final class DocumentCoordinator: NSObject, NSApplicationDelegate, NSWindowDelega
         switch menuItem.title {
         case "실행 시 업데이트 확인":
             menuItem.state = updateChecker.preferences.checkOnLaunch ? .on : .off
+            return true
+        case DefaultPDFApp.menuTitle:
+            menuItem.state = defaultPDFApp.isDefault() ? .on : .off
             return true
         case "저장": return active?.model.canSave == true
         case "실행 취소":
@@ -337,6 +403,11 @@ final class DocumentCoordinator: NSObject, NSApplicationDelegate, NSWindowDelega
         app.addItem(item("실행 시 업데이트 확인") { [weak self] in
             guard let preferences = self?.updateChecker.preferences else { return }
             preferences.checkOnLaunch.toggle()
+        })
+        app.addItem(item(DefaultPDFApp.menuTitle) { [weak self] in
+            Task { [weak self] in
+                await self?.defaultPDFApp.use()
+            }
         })
         app.addItem(.separator())
         app.addItem(item("PDF 편집기 종료", key: "q") { NSApp.terminate(nil) })

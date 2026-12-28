@@ -71,11 +71,6 @@ struct ContentView: View {
         .onReceive(NotificationCenter.default.publisher(for: .showPDFSplit)) { notification in
             if let target = notification.object as? PDFEditorModel, target === model, model.document != nil { showSplit = true }
         }
-        .dropDestination(for: URL.self) { urls, _ in
-            guard let url = urls.first(where: { $0.pathExtension.lowercased() == "pdf" }) else { return false }
-            model.requestOpen(url)
-            return true
-        }
         .hideSystemTextFormattingMenu()
     }
 

@@ -109,6 +109,7 @@ open -a "$PWD/build/PDFEditor.app" 파일.pdf   # PDF를 지정해서 실행 (�
 - 최근 파일 열기, 본문 찾기, 글자 복사, 인쇄
 - 글자 정보가 없는 스캔 페이지에서도 찾기 (macOS의 문자 인식을 쓰며 파일은 바뀌지 않습니다)
 - 새 버전이 나오면 알림 (앱 메뉴에서 끌 수 있음)
+- 앱 메뉴에서 PDF 기본 앱으로 지정
 
 ## 단축키
 
@@ -174,6 +175,7 @@ PDFEditor/
     ├── ImagePageFactory.swift   # 이미지/빈 페이지를 PDF 페이지로 변환
     ├── SignaturePad.swift       # 서명 그리기 / 저장
     ├── AppUpdateChecker.swift   # GitHub 릴리즈 기반 업데이트 확인
+    ├── DefaultPDFApp.swift      # PDF 기본 앱 확인·변경과 실행 시 안내
     └── AboutView.swift          # 앱 정보 창
 ```
 

@@ -149,6 +149,11 @@ final class AnnotatingPDFView: PDFView {
         refreshStrokeOverlay()
     }
 
+    // MARK: - 파일 드롭
+
+    /// PDFView는 파일 드래그를 등록해 두고 거부한다. 등록하지 않아야 창 전체의 드롭 처리(FileDropHostingView)로 넘어간다.
+    override func registerForDraggedTypes(_ newTypes: [NSPasteboard.PasteboardType]) {}
+
     // MARK: - 마우스
 
     /// PDFView 내부의 documentView가 마우스 이벤트를 가져가므로,
