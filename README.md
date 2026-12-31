@@ -24,7 +24,7 @@ Windowws용은 [PDFEditor-Windows](https://github.com/pkh0225/PDFEditor-Windows)
 ## 요구 사항
 
 - macOS 14 이상
-- Xcode (Swift 5.9 이상 툴체인, `PDFEditor.xcodeproj`를 열려면 Xcode 16 이상)
+- Xcode (Swift 5.9 이상 툴체인)
 
 ## 빌드와 실행
 
@@ -38,7 +38,7 @@ open -a "$PWD/build/PDFEditor.app" 파일.pdf   # PDF를 지정해서 실행 (�
 - 빌드 결과물은 `build/PDFEditor.app`이며, 임시(ad-hoc) 서명이 적용됩니다.
 - 빌드가 끝나면 `/Applications/PDFEditor.app`에도 자동으로 복사(설치)합니다. 앱이 실행 중이면 먼저 종료합니다.
   설치를 건너뛰려면 `INSTALL=0 ./build_app.sh` 로 실행하세요.
-- Xcode에서 개발하려면 `PDFEditor.xcodeproj`를 엽니다. ⌘R로 실행하고 ⌘U로 테스트합니다. `/Applications`에는 설치하지 않습니다.
+- `Package.swift`를 Xcode로 열어서 개발할 수도 있습니다.
 - `Resources/AppIcon.icns`가 없으면 빌드 중에 `Resources/make_icon.swift`로 자동 생성합니다.
 
 ## 주요 기능
@@ -148,7 +148,6 @@ open -a "$PWD/build/PDFEditor.app" 파일.pdf   # PDF를 지정해서 실행 (�
 ```
 PDFEditor/
 ├── Package.swift
-├── PDFEditor.xcodeproj          # Xcode 프로젝트
 ├── build_app.sh                 # .app 번들 빌드 스크립트
 ├── Resources/
 │   ├── Info.plist
